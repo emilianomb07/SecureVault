@@ -1,0 +1,13 @@
+# SecureVault
+
+Sistema académico de gestión y autorización de órdenes financieras críticas.
+
+Arquitectura: cliente JavaFX → proxy → servidor → MySQL.
+
+## Requisitos
+
+Apache NetBeans y JDK 8 con JavaFX incluido. En NetBeans, abrir por separado las carpetas `cliente`, `proxy` y `servidor`, seleccionar JDK 8 en las propiedades de cada proyecto y ejecutar.
+
+## Estado inicial
+
+El cliente muestra una ventana básica. El proxy y el servidor imprimen un mensaje y terminan. Las funciones del sistema están pendientes.

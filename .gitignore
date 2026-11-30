@@ -1,0 +1,17 @@
+**/build/
+**/dist/
+**/nbproject/private/
+*.class
+.env
+.env.*
+*.properties.local
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.log
+*.pcap
+*.pcapng
+Thumbs.db
+.DS_Store
