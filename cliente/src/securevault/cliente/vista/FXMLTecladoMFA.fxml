@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.layout.GridPane?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.VBox?>
+
+<VBox fx:id="vbTeclado" alignment="CENTER" spacing="10.0" disable="true"
+      maxWidth="280.0" xmlns="http://javafx.com/javafx/8.0.202"
+      xmlns:fx="http://javafx.com/fxml/1"
+      fx:controller="securevault.cliente.controlador.FXMLTecladoMFAController">
+    <Label fx:id="lbCaptura" minHeight="36.0" alignment="CENTER"
+           style="-fx-font-size: 24px;" />
+    <GridPane alignment="CENTER" hgap="8.0" vgap="8.0">
+        <Button fx:id="btn1" text="1" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="0" GridPane.rowIndex="0" />
+        <Button fx:id="btn2" text="2" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="1" GridPane.rowIndex="0" />
+        <Button fx:id="btn3" text="3" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="2" GridPane.rowIndex="0" />
+        <Button fx:id="btn4" text="4" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="0" GridPane.rowIndex="1" />
+        <Button fx:id="btn5" text="5" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="1" GridPane.rowIndex="1" />
+        <Button fx:id="btn6" text="6" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="2" GridPane.rowIndex="1" />
+        <Button fx:id="btn7" text="7" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="0" GridPane.rowIndex="2" />
+        <Button fx:id="btn8" text="8" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="1" GridPane.rowIndex="2" />
+        <Button fx:id="btn9" text="9" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="2" GridPane.rowIndex="2" />
+        <Button fx:id="btn0" text="0" prefWidth="64.0" prefHeight="44.0"
+                focusTraversable="false" onAction="#ingresarDigito"
+                GridPane.columnIndex="1" GridPane.rowIndex="3" />
+    </GridPane>
+    <HBox alignment="CENTER" spacing="8.0">
+        <Button fx:id="btnBorrar" text="Borrar" prefWidth="100.0" prefHeight="36.0"
+                onAction="#borrarUltimo" />
+        <Button fx:id="btnLimpiar" text="Limpiar" prefWidth="100.0" prefHeight="36.0"
+                onAction="#limpiar" />
+    </HBox>
+</VBox>

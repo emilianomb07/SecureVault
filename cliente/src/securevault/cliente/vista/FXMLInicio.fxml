@@ -1,10 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.Button?>
 <?import javafx.scene.control.Label?>
-<?import javafx.scene.layout.StackPane?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.VBox?>
 
-<StackPane xmlns="http://javafx.com/javafx/8.0.202"
-           xmlns:fx="http://javafx.com/fxml/1"
-           fx:controller="securevault.cliente.controlador.FXMLInicioController">
-    <Label fx:id="lbNombre" style="-fx-font-size: 28px;" />
-</StackPane>
+<VBox alignment="TOP_CENTER" spacing="12.0"
+      xmlns="http://javafx.com/javafx/8.0.202" xmlns:fx="http://javafx.com/fxml/1"
+      fx:controller="securevault.cliente.controlador.FXMLInicioController">
+    <padding>
+        <Insets top="20.0" right="20.0" bottom="20.0" left="20.0" />
+    </padding>
+    <Label fx:id="lbNombre" text="SecureVault" style="-fx-font-size: 28px;" />
+    <Label text="Demostración de captura de hasta 6 dígitos" wrapText="true" />
+    <Label text="Esta pantalla no verifica códigos MFA." />
+    <fx:include fx:id="tecladoMfa" source="FXMLTecladoMFA.fxml" />
+    <HBox alignment="CENTER" spacing="10.0">
+        <Button fx:id="btnConfirmar" text="Confirmar" prefWidth="100.0"
+                prefHeight="36.0" onAction="#confirmarCaptura" />
+        <Button fx:id="btnCancelar" text="Cancelar" prefWidth="100.0"
+                prefHeight="36.0" onAction="#cancelarCaptura" />
+    </HBox>
+    <Label fx:id="lbEstado" text="Introduce un código desde el teclado."
+           alignment="CENTER" wrapText="true" minHeight="44.0" maxWidth="400.0" />
+</VBox>

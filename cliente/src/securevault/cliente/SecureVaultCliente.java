@@ -6,14 +6,20 @@ import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
+import securevault.cliente.controlador.FXMLInicioController;
 
 public class SecureVaultCliente extends Application {
 
     @Override
     public void start(Stage stage) throws IOException {
-        Parent vista = FXMLLoader.load(getClass().getResource("vista/FXMLInicio.fxml"));
+        FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLInicio.fxml"));
+        Parent vista = cargador.load();
+        FXMLInicioController controlador = cargador.getController();
         stage.setTitle("SecureVault");
-        stage.setScene(new Scene(vista, 480, 240));
+        stage.setScene(new Scene(vista, 480, 600));
+        stage.setMinWidth(400);
+        stage.setMinHeight(620);
+        stage.setOnHidden(evento -> controlador.limpiarCaptura());
         stage.show();
     }
 
