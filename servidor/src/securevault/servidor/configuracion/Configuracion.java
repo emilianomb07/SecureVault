@@ -2,17 +2,20 @@ package securevault.servidor.configuracion;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
 public final class Configuracion {
 
     public static final String ARCHIVO_POR_DEFECTO = "servidor.properties.local";
+    public static final String ARCHIVO_ENV_POR_DEFECTO = ".env";
     private static final String PREFIJO_LLAVE_PUBLICA = "llave.publica.";
 
     private final String ipEscucha;
@@ -27,6 +30,7 @@ public final class Configuracion {
     private final int smtpPuerto;
     private final String llavePrivadaServidorRuta;
     private final Map<String, String> llavesPublicas;
+    private final Map<String, String> variablesLocales;
 
     private Configuracion(
             String ipEscucha,
@@ -40,7 +44,8 @@ public final class Configuracion {
             String smtpHost,
             int smtpPuerto,
             String llavePrivadaServidorRuta,
-            Map<String, String> llavesPublicas) {
+            Map<String, String> llavesPublicas,
+            Map<String, String> variablesLocales) {
         this.ipEscucha = ipEscucha;
         this.puerto = puerto;
         this.tramaMaximoBytes = tramaMaximoBytes;
@@ -53,6 +58,7 @@ public final class Configuracion {
         this.smtpPuerto = smtpPuerto;
         this.llavePrivadaServidorRuta = llavePrivadaServidorRuta;
         this.llavesPublicas = Collections.unmodifiableMap(llavesPublicas);
+        this.variablesLocales = Collections.unmodifiableMap(variablesLocales);
     }
 
     public static Configuracion cargar() {
@@ -97,6 +103,12 @@ public final class Configuracion {
             }
         }
 
+        Path directorioBase = rutaArchivo.toAbsolutePath().getParent();
+        Path rutaEnv = directorioBase != null
+                ? directorioBase.resolve(ARCHIVO_ENV_POR_DEFECTO)
+                : Paths.get(ARCHIVO_ENV_POR_DEFECTO);
+        Map<String, String> variablesEnv = cargarArchivoEnv(rutaEnv);
+
         return new Configuracion(
                 ipEscucha,
                 puerto,
@@ -109,11 +121,15 @@ public final class Configuracion {
                 smtpHost,
                 smtpPuerto,
                 llavePrivadaRuta,
-                llaves);
+                llaves,
+                variablesEnv);
     }
 
-    public static String leerVariableEntorno(String nombre) {
+    public String leerVariableEntorno(String nombre) {
         String valor = System.getenv(nombre);
+        if (valor == null || valor.trim().isEmpty()) {
+            valor = variablesLocales.get(nombre);
+        }
         if (valor == null || valor.trim().isEmpty()) {
             throw new IllegalStateException(
                     "Falta la variable de entorno obligatoria: " + nombre);
@@ -209,6 +225,45 @@ public final class Configuracion {
 
     public Map<String, String> getLlavesPublicas() {
         return llavesPublicas;
+    }
+
+    private static Map<String, String> cargarArchivoEnv(Path rutaEnv) {
+        Map<String, String> resultado = new HashMap<>();
+        if (rutaEnv == null || !Files.isRegularFile(rutaEnv)) {
+            return resultado;
+        }
+        try {
+            List<String> lineas = Files.readAllLines(rutaEnv, StandardCharsets.UTF_8);
+            for (String linea : lineas) {
+                String limpia = linea.trim();
+                if (limpia.isEmpty() || limpia.startsWith("#")) {
+                    continue;
+                }
+                int separador = limpia.indexOf('=');
+                if (separador <= 0) {
+                    continue;
+                }
+                String clave = limpia.substring(0, separador).trim();
+                String valor = limpiarComillas(limpia.substring(separador + 1).trim());
+                if (!clave.isEmpty() && !valor.isEmpty()) {
+                    resultado.put(clave, valor);
+                }
+            }
+        } catch (IOException ex) {
+            throw new IllegalStateException("No se pudo leer el archivo .env: " + rutaEnv, ex);
+        }
+        return resultado;
+    }
+
+    private static String limpiarComillas(String valor) {
+        if (valor.length() >= 2) {
+            char inicio = valor.charAt(0);
+            char fin = valor.charAt(valor.length() - 1);
+            if ((inicio == '"' && fin == '"') || (inicio == '\'' && fin == '\'')) {
+                return valor.substring(1, valor.length() - 1);
+            }
+        }
+        return valor;
     }
 
     private static String leerObligatoria(Properties props, String clave) {
