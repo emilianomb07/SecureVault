@@ -12,8 +12,6 @@ import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
-import javafx.stage.Stage;
-import securevault.cliente.SecureVaultCliente;
 import securevault.cliente.seguridad.SecretoTemporal;
 
 public final class FXMLTecladoMFAControllerTest {
@@ -36,14 +34,12 @@ public final class FXMLTecladoMFAControllerTest {
             rechazaExtraerUnaCapturaVacia();
             reconfigurarBorraElArregloAnterior();
             rechazaLongitudesInvalidas();
-            confirmaYCancelaDesdeLaPantallaInicial();
-            cerrarLaVentanaLimpiaLaCaptura();
             return null;
         });
         try {
             Platform.runLater(pruebas);
             pruebas.get(30, TimeUnit.SECONDS);
-            System.out.println("Pruebas del teclado MFA superadas: 13.");
+            System.out.println("Pruebas del teclado MFA superadas: 11.");
         } finally {
             Platform.exit();
         }
@@ -164,43 +160,6 @@ public final class FXMLTecladoMFAControllerTest {
         comprobarExcepcion(IllegalArgumentException.class,
                 () -> escenario.controlador.configurarLongitudMaxima(-1));
         comprobar(escenario.vista.isDisabled(), "Se habilito una configuracion invalida.");
-    }
-
-    private static void confirmaYCancelaDesdeLaPantallaInicial() throws Exception {
-        FXMLLoader cargador = new FXMLLoader(recurso("FXMLInicio.fxml"));
-        Parent vista = cargador.load();
-        FXMLTecladoMFAController controlador =
-                (FXMLTecladoMFAController) cargador.getNamespace().get("tecladoMfaController");
-        Label estado = (Label) cargador.getNamespace().get("lbEstado");
-        pulsar(vista, "btnConfirmar");
-        comprobar(estado.getText().contains("Introduce"), "Se acepto una captura vacia.");
-        pulsar(vista, "btn1");
-        pulsar(vista, "btn2");
-        char[] contenido = contenidoLocal(controlador);
-        pulsar(vista, "btnConfirmar");
-        comprobar(estado.getText().contains("descartada"), "No se proceso la captura.");
-        comprobarBorrado(contenido);
-        comprobar(controlador.estaVacio(), "La confirmacion no limpio el teclado.");
-        pulsar(vista, "btn3");
-        pulsar(vista, "btnCancelar");
-        comprobarBorrado(contenido);
-        comprobar(controlador.estaVacio(), "La cancelacion no limpio el teclado.");
-        comprobar(estado.getText().contains("cancelada"), "No se confirmo la cancelacion.");
-    }
-
-    private static void cerrarLaVentanaLimpiaLaCaptura() throws Exception {
-        Stage ventana = new Stage();
-        try {
-            new SecureVaultCliente().start(ventana);
-            Parent vista = ventana.getScene().getRoot();
-            pulsar(vista, "btn1");
-            Label mascara = (Label) vista.lookup("#lbCaptura");
-            comprobar(mascara.getText().length() == 1, "No se capturo en la ventana.");
-            ventana.close();
-            comprobar(mascara.getText().isEmpty(), "Cerrar la ventana no limpio la captura.");
-        } finally {
-            ventana.close();
-        }
     }
 
     private static Escenario teclado(int longitudMaxima) throws Exception {
