@@ -7,7 +7,7 @@
 <?import javafx.scene.layout.VBox?>
 
 <VBox fx:id="vbTeclado" alignment="CENTER" spacing="10.0" disable="true"
-      maxWidth="280.0" xmlns="http://javafx.com/javafx/8.0.202"
+      maxWidth="280.0" xmlns="http://javafx.com/javafx/8.0.0"
       xmlns:fx="http://javafx.com/fxml/1"
       fx:controller="securevault.cliente.controlador.FXMLTecladoMFAController">
     <Label fx:id="lbCaptura" minHeight="36.0" alignment="CENTER"
