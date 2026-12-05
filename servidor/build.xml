@@ -1,4 +1,26 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project name="SecureVault-Servidor" default="jar" basedir=".">
     <import file="nbproject/build-impl.xml"/>
+
+    <target name="verificar-conexion" depends="compile">
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="test" destdir="${build.test.classes.dir}"
+               includes="securevault/servidor/datos/ConexionBDTest.java"
+               source="${javac.source}" target="${javac.target}"
+               encoding="${source.encoding}" includeantruntime="false"
+               fork="true" executable="${platform.javac}">
+            <classpath>
+                <pathelement path="${javac.classpath}"/>
+                <pathelement location="${build.classes.dir}"/>
+            </classpath>
+        </javac>
+        <java classname="securevault.servidor.datos.ConexionBDTest"
+              fork="true" jvm="${platform.java}" failonerror="true">
+            <classpath>
+                <pathelement path="${javac.classpath}"/>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="${build.test.classes.dir}"/>
+            </classpath>
+        </java>
+    </target>
 </project>
