@@ -1,0 +1,7 @@
+puerto=5000
+servidor.ip=127.0.0.1
+servidor.puerto=6000
+trama.maximo.bytes=16777216
+limite.peticiones.por.segundo=5
+tiempo.espera.cliente.ms=10000
+tiempo.espera.servidor.ms=30000
