@@ -1,16 +1,20 @@
 package securevault.servidor.operaciones;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
-import securevault.servidor.protocolo.Mensaje;
-import securevault.servidor.protocolo.DatosSesion;
+import java.sql.SQLException;
+import java.util.Arrays;
 import securevault.servidor.configuracion.Configuracion;
 import securevault.servidor.correo.EnviadorCorreo;
 import securevault.servidor.datos.ConexionBD;
-import java.io.IOException;
-import java.sql.SQLException;
-import java.util.Arrays;
+import securevault.servidor.protocolo.DatosSesion;
+import securevault.servidor.protocolo.Mensaje;
 
 public final class Despachador {
+
+    private static final int MAXIMO_BYTES_TOKEN = 4096;
 
     private final Configuracion configuracion;
     private volatile ServicioSesion sesiones;
@@ -55,6 +59,77 @@ public final class Despachador {
                 Arrays.fill(contenido, (byte) 0);
             }
         }
+        if ("CERRAR_SESION".equals(solicitud.getOperacion())) {
+            byte[] contenido = solicitud.getDatos();
+            try {
+                String token = leerTokenPlano(contenido);
+                ServicioSesion.Resultado resultado = sesiones().cerrarSesion(token);
+                return solicitud.responder(resultado.estado, resultado.contenido.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ex) {
+                return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+            } catch (SQLException | IllegalStateException ex) {
+                return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
+            } finally {
+                Arrays.fill(contenido, (byte) 0);
+            }
+        }
         return solicitud.responder(404, new byte[0]);
+    }
+
+    Autorizacion autorizar(String token, String... rolesPermitidos) throws SQLException {
+        ServicioSesion.SesionActiva sesion;
+        try {
+            sesion = sesiones().validarAcceso(token);
+        } catch (SecurityException ex) {
+            return Autorizacion.rechazada(401, ex.getMessage());
+        }
+        if (rolesPermitidos != null && rolesPermitidos.length > 0) {
+            for (String rol : rolesPermitidos) {
+                if (rol.equals(sesion.rol)) {
+                    return Autorizacion.permitida(sesion);
+                }
+            }
+            return Autorizacion.rechazada(403, "ROL_NO_AUTORIZADO");
+        }
+        return Autorizacion.permitida(sesion);
+    }
+
+    private static String leerTokenPlano(byte[] contenido) throws IOException {
+        if (contenido == null || contenido.length == 0 || contenido.length > MAXIMO_BYTES_TOKEN) {
+            throw new IOException("Token ausente o demasiado grande.");
+        }
+        try {
+            String token = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(contenido)).toString();
+            if (token.trim().isEmpty()) {
+                throw new IOException("Token vacio.");
+            }
+            return token;
+        } catch (CharacterCodingException ex) {
+            throw new IOException("Token UTF-8 invalido.", ex);
+        }
+    }
+
+    static final class Autorizacion {
+        final ServicioSesion.SesionActiva sesion;
+        final int estadoError;
+        final String codigoError;
+
+        private Autorizacion(ServicioSesion.SesionActiva sesion, int estadoError, String codigoError) {
+            this.sesion = sesion;
+            this.estadoError = estadoError;
+            this.codigoError = codigoError;
+        }
+
+        static Autorizacion permitida(ServicioSesion.SesionActiva sesion) {
+            return new Autorizacion(sesion, 0, null);
+        }
+
+        static Autorizacion rechazada(int estado, String codigo) {
+            return new Autorizacion(null, estado, codigo);
+        }
+
+        boolean esValida() {
+            return sesion != null;
+        }
     }
 }

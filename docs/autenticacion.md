@@ -9,6 +9,7 @@ Se reutilizan la conexion JDBC, las tablas existentes y el canal cifrado descrit
 |---|---|---|
 | `INICIAR_SESION` | Nombre de usuario y contrasena | 202 con una referencia JWT de MFA |
 | `VERIFICAR_MFA` | Referencia de MFA y codigo | 200 con un JWT de acceso |
+| `CERRAR_SESION` | JWT de acceso en UTF-8 | 200 con `SESION_CERRADA` |
 
 `DatosSesion` define el mismo formato en cliente y servidor. El cuerpo viaja en
 UTF-8 como dos campos Base64 separados por `|`:
@@ -31,7 +32,8 @@ Las respuestas de error llevan el identificador de error como texto UTF-8:
 | Estado | Identificador |
 |---|---|
 | 400 | `DATOS_INVALIDOS` |
-| 401 | `CREDENCIALES_INVALIDAS` o `DESAFIO_INVALIDO` |
+| 401 | `CREDENCIALES_INVALIDAS`, `DESAFIO_INVALIDO`, `TOKEN_INVALIDO`, `TOKEN_EXPIRADO` o `TOKEN_REVOCADO` |
+| 403 | `ROL_NO_AUTORIZADO` |
 | 409 | `CODIGO_UTILIZADO` |
 | 410 | `CODIGO_EXPIRADO` |
 | 422 | `CODIGO_INCORRECTO` |
@@ -75,9 +77,10 @@ el acceso usa tipo `ACCESO` y audiencia `securevault-acceso`.
 Los verificadores rechazan intercambiar ambos tipos. No basta decodificar el JWT.
 El token de acceso dura cuatro minutos en la configuracion de ejemplo.
 
-La consulta de revocacion y el cierre de sesion se integraran en el siguiente
-incremento. Antes de habilitar operaciones de negocio deberan comprobarse tambien
-revocacion y permisos en el servidor.
+El cierre de sesion (`CERRAR_SESION`) verifica el JWT de acceso, registra su `jti`
+en `tokens_revocados` y escribe el evento `CIERRE_SESION` en `bitacora_seguridad`
+dentro de la misma transaccion. Las operaciones protegidas validan firma, expiracion,
+revocacion y rol mediante `Despachador.autorizar` antes de ejecutarse.
 
 ## Configuracion local
 
