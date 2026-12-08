@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Base64;
 
 public final class Configuracion {
 
@@ -31,6 +32,10 @@ public final class Configuracion {
     private final String llavePrivadaServidorRuta;
     private final Map<String, String> llavesPublicas;
     private final Map<String, String> variablesLocales;
+    private final int tiempoEsperaConexionMs;
+    private final int maximoConexiones;
+    private final int conexionesEnEspera;
+    private final int respuestaMaximoBytes;
 
     private Configuracion(
             String ipEscucha,
@@ -45,7 +50,8 @@ public final class Configuracion {
             int smtpPuerto,
             String llavePrivadaServidorRuta,
             Map<String, String> llavesPublicas,
-            Map<String, String> variablesLocales) {
+            Map<String, String> variablesLocales,
+            Properties propiedades) {
         this.ipEscucha = ipEscucha;
         this.puerto = puerto;
         this.tramaMaximoBytes = tramaMaximoBytes;
@@ -59,6 +65,15 @@ public final class Configuracion {
         this.llavePrivadaServidorRuta = llavePrivadaServidorRuta;
         this.llavesPublicas = Collections.unmodifiableMap(llavesPublicas);
         this.variablesLocales = Collections.unmodifiableMap(variablesLocales);
+        tiempoEsperaConexionMs = leerEnteroPositivo(propiedades, "tiempo.espera.conexion.ms");
+        maximoConexiones = leerEnteroPositivo(propiedades, "maximo.conexiones");
+        conexionesEnEspera = leerEnteroPositivo(propiedades, "conexiones.en.espera");
+        respuestaMaximoBytes = leerEnteroPositivo(propiedades, "respuesta.maximo.bytes");
+        if (puerto > 65535 || tramaMaximoBytes > 23068672
+                || respuestaMaximoBytes > 16777216 || maximoConexiones > 128
+                || conexionesEnEspera > 1024) {
+            throw new IllegalStateException("Limites de comunicacion fuera de rango.");
+        }
     }
 
     public static Configuracion cargar() {
@@ -73,6 +88,10 @@ public final class Configuracion {
         }
 
         Properties props = new Properties();
+        props.setProperty("tiempo.espera.conexion.ms", "10000");
+        props.setProperty("maximo.conexiones", "16");
+        props.setProperty("conexiones.en.espera", "16");
+        props.setProperty("respuesta.maximo.bytes", "16777216");
         try (InputStream entrada = Files.newInputStream(rutaArchivo)) {
             props.load(entrada);
         } catch (IOException ex) {
@@ -90,7 +109,8 @@ public final class Configuracion {
         int codigoIntentos = leerEnteroPositivo(props, "codigo.intentos");
         String smtpHost = leerObligatoria(props, "smtp.host");
         int smtpPuerto = leerEnteroPositivo(props, "smtp.puerto");
-        String llavePrivadaRuta = leerObligatoria(props, "llave.privada.servidor.ruta");
+        String llavePrivadaRuta = rutaArchivo.toAbsolutePath().getParent().resolve(
+                leerObligatoria(props, "llave.privada.servidor.ruta")).normalize().toString();
 
         Map<String, String> llaves = new HashMap<>();
         for (String nombrePropiedad : props.stringPropertyNames()) {
@@ -122,7 +142,8 @@ public final class Configuracion {
                 smtpPuerto,
                 llavePrivadaRuta,
                 llaves,
-                variablesEnv);
+                variablesEnv,
+                props);
     }
 
     public String leerVariableEntorno(String nombre) {
@@ -172,12 +193,38 @@ public final class Configuracion {
     }
 
     public String getAccessKeyId() {
-        return leerVariableEntorno("SV_ACCESS_KEY_ID");
+        return leerVariableEntorno("SV_ACCESS_KEY_ID").trim();
     }
 
     public String getPsk() {
         return leerVariableEntorno("SV_PSK");
     }
+
+    public byte[] getPskBytes() {
+        try {
+            byte[] psk = Base64.getDecoder().decode(getPsk().trim());
+            if (psk.length < 32) {
+                throw new IllegalStateException("SV_PSK debe contener al menos 32 bytes.");
+            }
+            return psk;
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException("SV_PSK debe estar codificada en Base64.", ex);
+        }
+    }
+
+    public void validarComunicacion() {
+        String identificador = getAccessKeyId();
+        if (identificador.contains("|") || identificador.length() > 128) {
+            throw new IllegalStateException("SV_ACCESS_KEY_ID invalido.");
+        }
+        byte[] psk = getPskBytes();
+        java.util.Arrays.fill(psk, (byte) 0);
+    }
+
+    public int getTiempoEsperaConexionMs() { return tiempoEsperaConexionMs; }
+    public int getMaximoConexiones() { return maximoConexiones; }
+    public int getConexionesEnEspera() { return conexionesEnEspera; }
+    public int getRespuestaMaximoBytes() { return respuestaMaximoBytes; }
 
     public String getJwtSecret() {
         return leerVariableEntorno("SV_JWT_SECRET");

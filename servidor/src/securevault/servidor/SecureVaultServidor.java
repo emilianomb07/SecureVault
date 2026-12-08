@@ -1,6 +1,9 @@
 package securevault.servidor;
 
 import java.sql.SQLException;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import securevault.servidor.red.ServidorTCP;
 import securevault.servidor.configuracion.Configuracion;
 import securevault.servidor.datos.ConexionBD;
 
@@ -15,9 +18,12 @@ public class SecureVaultServidor {
                 System.out.println("[SERVIDOR] Conexion a MySQL verificada con usuario '"
                         + config.getBdUsuario() + "'.");
             }
-            System.out.println("[SERVIDOR] Configuracion cargada (escucha prevista: "
-                    + config.getIpEscucha() + ":" + config.getPuerto() + ").");
-        } catch (IllegalStateException | SQLException ex) {
+            try (ServidorTCP servidor = new ServidorTCP(config)) {
+                System.out.println("[SERVIDOR] Escuchando en "
+                        + config.getIpEscucha() + ":" + config.getPuerto() + ".");
+                servidor.escuchar();
+            }
+        } catch (IllegalStateException | SQLException | IOException | GeneralSecurityException ex) {
             System.err.println("[SERVIDOR] Error al iniciar: " + ex.getMessage());
         }
     }

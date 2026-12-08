@@ -75,7 +75,7 @@ public final class Configuracion {
         Map<String, String> variablesEnv = cargarArchivoEnv(rutaEnv);
 
         String accessKeyId = leerVariableEntorno("SV_ACCESS_KEY_ID", variablesEnv);
-        if (accessKeyId.contains("|")) {
+        if (accessKeyId.contains("|") || accessKeyId.length() > 128) {
             throw new IllegalStateException("SV_ACCESS_KEY_ID no puede contener el caracter |");
         }
 

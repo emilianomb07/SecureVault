@@ -1,6 +1,10 @@
 ip.escucha=127.0.0.1
 puerto=6000
 trama.maximo.bytes=23068672
+respuesta.maximo.bytes=16777216
+tiempo.espera.conexion.ms=10000
+maximo.conexiones=16
+conexiones.en.espera=16
 bd.url=jdbc:mysql://localhost:3306/securevault_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=America/Mexico_City
 bd.usuario=sv_core_app
 token.minutos=4

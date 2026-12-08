@@ -1,0 +1,6 @@
+proxy.host=127.0.0.1
+proxy.puerto=5000
+tiempo.conexion.ms=5000
+tiempo.respuesta.ms=35000
+trama.maximo.bytes=16777216
+llave.publica.servidor.ruta=servidor-publica.key

@@ -12,6 +12,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
+import java.util.Arrays;
 import securevault.proxy.configuracion.Configuracion;
 import securevault.proxy.protocolo.SobreHmac;
 import securevault.proxy.protocolo.Trama;
@@ -63,8 +64,13 @@ public final class ManejadorConexion implements Runnable {
                 return;
             }
 
-            byte[] sobre = SobreHmac.armar(
-                    configuracion.getAccessKeyId(), paquete, configuracion.getPsk());
+            byte[] psk = configuracion.getPsk();
+            byte[] sobre;
+            try {
+                sobre = SobreHmac.armar(configuracion.getAccessKeyId(), paquete, psk);
+            } finally {
+                Arrays.fill(psk, (byte) 0);
+            }
             byte[] respuesta = reenviarAlServidor(sobre);
             if (respuesta == null) {
                 responderProxy(socket, salidaCliente, RESPUESTA_500);
