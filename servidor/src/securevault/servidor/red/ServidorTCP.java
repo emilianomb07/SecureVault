@@ -16,6 +16,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import securevault.servidor.configuracion.Configuracion;
 import securevault.servidor.operaciones.Despachador;
+import securevault.servidor.operaciones.ServicioSesion;
 import securevault.servidor.protocolo.Llaves;
 
 public final class ServidorTCP implements AutoCloseable {
@@ -26,11 +27,17 @@ public final class ServidorTCP implements AutoCloseable {
     private final byte[] psk;
     private final ThreadPoolExecutor trabajadores;
     private final Set<Socket> conexiones = ConcurrentHashMap.newKeySet();
-    private final Despachador despachador = new Despachador();
+    private final Despachador despachador;
     private volatile boolean cerrado;
 
     public ServidorTCP(Configuracion configuracion) throws IOException, GeneralSecurityException {
+        this(configuracion, null);
+    }
+
+    public ServidorTCP(Configuracion configuracion, ServicioSesion sesiones)
+            throws IOException, GeneralSecurityException {
         this.configuracion = configuracion;
+        despachador = new Despachador(configuracion, sesiones);
         configuracion.validarComunicacion();
         privada = Llaves.cargarPrivada(Paths.get(configuracion.getLlavePrivadaServidorRuta()));
         psk = configuracion.getPskBytes();

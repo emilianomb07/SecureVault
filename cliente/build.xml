@@ -86,6 +86,7 @@
             <classpath>
                 <pathelement location="${build.classes.dir}"/>
                 <pathelement location="../servidor/build/classes"/>
+                <fileset dir="../servidor/lib" includes="*.jar"/>
                 <pathelement location="../proxy/build/classes"/>
             </classpath>
         </javac>
@@ -95,6 +96,7 @@
                 <pathelement location="${build.classes.dir}"/>
                 <pathelement location="${build.test.classes.dir}"/>
                 <pathelement location="../servidor/build/classes"/>
+                <fileset dir="../servidor/lib" includes="*.jar"/>
                 <pathelement location="../proxy/build/classes"/>
             </classpath>
         </java>

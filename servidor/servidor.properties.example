@@ -12,6 +12,7 @@ codigo.minutos=5
 codigo.intentos=3
 smtp.host=smtp.gmail.com
 smtp.puerto=465
+smtp.seguridad=SSL
 llave.privada.servidor.ruta=servidor.key
 llave.publica.operador01=CAMBIAR_LLAVE_PUBLICA_BASE64
 llave.publica.autorizador01=CAMBIAR_LLAVE_PUBLICA_BASE64

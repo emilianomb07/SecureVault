@@ -1,16 +1,15 @@
 package securevault.cliente.protocolo;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.Arrays;
 
-public final class Mensaje {
+public final class Mensaje implements AutoCloseable {
 
     private final UUID id;
     private final String operacion;
@@ -46,16 +45,11 @@ public final class Mensaje {
     public byte[] getDatos() { return datos.clone(); }
 
     public byte[] codificar() throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        try (DataOutputStream salida = new DataOutputStream(buffer)) {
-            salida.writeInt(1);
-            salida.writeLong(id.getMostSignificantBits());
-            salida.writeLong(id.getLeastSignificantBits());
-            Trama.escribir(salida, operacion.getBytes(StandardCharsets.UTF_8));
-            salida.writeInt(estado);
-            Trama.escribir(salida, datos);
-        }
-        return buffer.toByteArray();
+        byte[] nombre = operacion.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer buffer = ByteBuffer.allocate(32 + nombre.length + datos.length);
+        buffer.putInt(1).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits());
+        buffer.putInt(nombre.length).put(nombre).putInt(estado).putInt(datos.length).put(datos);
+        return buffer.array();
     }
 
     public static Mensaje decodificar(byte[] contenido, int maximo) throws IOException {
@@ -71,10 +65,14 @@ public final class Mensaje {
             String operacion = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(nombre)).toString();
             int estado = entrada.readInt();
             byte[] datos = leerCampo(entrada, maximo);
-            if (entrada.available() != 0) {
-                throw new IOException("Datos adicionales en el mensaje.");
+            try {
+                if (entrada.available() != 0) {
+                    throw new IOException("Datos adicionales en el mensaje.");
+                }
+                return new Mensaje(id, operacion, estado, datos);
+            } finally {
+                Arrays.fill(datos, (byte) 0);
             }
-            return new Mensaje(id, operacion, estado, datos);
         } catch (CharacterCodingException | IllegalArgumentException ex) {
             throw new IOException("Mensaje invalido.", ex);
         }
@@ -89,4 +87,7 @@ public final class Mensaje {
         entrada.readFully(valor);
         return valor;
     }
+
+    @Override
+    public void close() { Arrays.fill(datos, (byte) 0); }
 }

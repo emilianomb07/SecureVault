@@ -29,6 +29,7 @@ public final class Configuracion {
     private final int codigoIntentos;
     private final String smtpHost;
     private final int smtpPuerto;
+    private final boolean smtpSsl;
     private final String llavePrivadaServidorRuta;
     private final Map<String, String> llavesPublicas;
     private final Map<String, String> variablesLocales;
@@ -62,6 +63,11 @@ public final class Configuracion {
         this.codigoIntentos = codigoIntentos;
         this.smtpHost = smtpHost;
         this.smtpPuerto = smtpPuerto;
+        String seguridadSmtp = propiedades.getProperty("smtp.seguridad", smtpPuerto == 465 ? "SSL" : "STARTTLS");
+        if (!"SSL".equals(seguridadSmtp) && !"STARTTLS".equals(seguridadSmtp)) {
+            throw new IllegalStateException("smtp.seguridad debe ser SSL o STARTTLS.");
+        }
+        smtpSsl = "SSL".equals(seguridadSmtp);
         this.llavePrivadaServidorRuta = llavePrivadaServidorRuta;
         this.llavesPublicas = Collections.unmodifiableMap(llavesPublicas);
         this.variablesLocales = Collections.unmodifiableMap(variablesLocales);
@@ -230,6 +236,29 @@ public final class Configuracion {
         return leerVariableEntorno("SV_JWT_SECRET");
     }
 
+    public byte[] getJwtSecretBytes() {
+        try {
+            byte[] secreto = Base64.getDecoder().decode(getJwtSecret().trim());
+            if (secreto.length < 32) {
+                java.util.Arrays.fill(secreto, (byte) 0);
+                throw new IllegalStateException("SV_JWT_SECRET requiere al menos 32 bytes en Base64.");
+            }
+            return secreto;
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException("SV_JWT_SECRET debe estar codificado en Base64.", ex);
+        }
+    }
+
+    public void validarAutenticacion() {
+        byte[] secreto = getJwtSecretBytes();
+        java.util.Arrays.fill(secreto, (byte) 0);
+        getSmtpUsuario();
+        getSmtpPassword();
+        if (smtpPuerto > 65535 || tokenMinutos > 60 || codigoMinutos > 15 || codigoIntentos > 10) {
+            throw new IllegalStateException("Limites de autenticacion fuera de rango.");
+        }
+    }
+
     public String getAesReposo() {
         return leerVariableEntorno("SV_AES_REPOSO");
     }
@@ -261,6 +290,8 @@ public final class Configuracion {
     public int getSmtpPuerto() {
         return smtpPuerto;
     }
+
+    public boolean isSmtpSsl() { return smtpSsl; }
 
     public String getLlavePrivadaServidorRuta() {
         return llavePrivadaServidorRuta;

@@ -47,10 +47,15 @@ el cliente comprueba ambos antes de aceptarla. No se serializan objetos Java.
 Los UUID asocian respuestas con solicitudes; no son autenticacion ni un mecanismo
 de rechazo de solicitudes repetidas.
 
-La operacion disponible es `COMPROBAR_CONEXION`, sin datos. Responde con estado
+La operacion tecnica es `COMPROBAR_CONEXION`, sin datos. Responde con estado
 200 y datos UTF-8 `DISPONIBLE`. Datos inesperados producen 400 y una operacion
 desconocida produce 404, ambos sin datos. Es una operacion tecnica de comprobacion,
 no un caso de uso ni una sesion de usuario.
+
+Las operaciones `INICIAR_SESION` y `VERIFICAR_MFA` y sus cuerpos se describen en
+`autenticacion.md`. Las contrasenas y codigos se codifican directamente desde
+arreglos de caracteres. El propietario de cada `Mensaje` debe cerrarlo al terminar
+para sobrescribir sus datos. Las respuestas se mantienen cifradas en transporte.
 
 ## Cifrado
 
@@ -110,7 +115,7 @@ tambien se informa mediante una excepcion de entrada/salida.
 1. Copiar los `.properties.example` como `.properties.local` en cada proyecto.
 2. Ejecutar `securevault.servidor.herramientas.ConfiguracionInicial` con un unico
    argumento: la ruta de un directorio nuevo. Genera `servidor.key` (DER PKCS#8),
-   `servidor-publica.key` (DER X.509) y `.env` con un identificador y una PSK aleatorios.
+   `servidor-publica.key` (DER X.509) y `.env` con identificador, PSK y secreto JWT aleatorios.
    No sustituye directorios existentes y no imprime secretos.
 3. Guardar la privada solo en el servidor. Configurar `llave.privada.servidor.ruta`.
    Distribuir la publica al cliente por un medio confiable y configurar
@@ -118,8 +123,8 @@ tambien se informa mediante una excepcion de entrada/salida.
    de configuracion, no desde el directorio del proceso.
 4. Copiar las entradas de comunicacion de `.env` al proxy y al servidor, conservando
    los demas secretos locales que ya existan. No sobrescribir otros archivos `.env`.
-5. Configurar `SV_DB_PASSWORD` y la conexion MySQL del servidor. La aplicacion
-   conserva su comprobacion JDBC al arrancar. SMTP y JWT todavia no se utilizan.
+5. Configurar `SV_DB_PASSWORD`, la conexion MySQL y SMTP del servidor. La aplicacion
+   conserva su comprobacion JDBC al arrancar y valida la configuracion de autenticacion.
 6. Iniciar servidor y luego proxy. El cliente de red queda disponible mediante
    `ConexionProxy.enviar`; las pantallas aun no lo invocan.
 
@@ -134,6 +139,7 @@ cliente de red reales, con puertos locales de prueba y llaves generadas durante
 la ejecucion. No abre pantallas, no usa correo y no modifica MySQL. El entorno
 temporal de pruebas se elimina al terminar.
 
-Este incremento no implementa contrasenas, MFA, tokens, permisos ni proteccion
-contra repeticion de operaciones de negocio. No habilitar operaciones protegidas
-antes de incorporar sus controles de autenticacion y autorizacion.
+La autenticacion y la emision de tokens se describen en `autenticacion.md`.
+El transporte no implementa por si mismo permisos ni proteccion contra repeticion
+de operaciones de negocio. No habilitar operaciones protegidas antes de incorporar
+sus controles de autenticacion, revocacion y autorizacion.

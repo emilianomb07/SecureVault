@@ -23,4 +23,33 @@
             </classpath>
         </java>
     </target>
+    <target name="verificar-autenticacion" depends="compile">
+        <fail unless="securevault.pruebas.config" message="Indica -Dsecurevault.pruebas.config con la configuracion de la BD aislada."/>
+        <ant antfile="../cliente/build.xml" target="compile" inheritall="false"/>
+        <ant antfile="../proxy/build.xml" target="compile" inheritall="false"/>
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="test" destdir="${build.test.classes.dir}"
+               includes="securevault/servidor/operaciones/AutenticacionTest.java"
+               source="${javac.source}" target="${javac.target}"
+               encoding="${source.encoding}" includeantruntime="false"
+               fork="true" executable="${platform.javac}">
+            <classpath>
+                <pathelement path="${javac.classpath}"/>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="../cliente/build/classes"/>
+                <pathelement location="../proxy/build/classes"/>
+            </classpath>
+        </javac>
+        <java classname="securevault.servidor.operaciones.AutenticacionTest"
+              fork="true" jvm="${platform.java}" failonerror="true" timeout="300000">
+            <sysproperty key="securevault.pruebas.config" value="${securevault.pruebas.config}"/>
+            <classpath>
+                <pathelement path="${javac.classpath}"/>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="${build.test.classes.dir}"/>
+                <pathelement location="../cliente/build/classes"/>
+                <pathelement location="../proxy/build/classes"/>
+            </classpath>
+        </java>
+    </target>
 </project>

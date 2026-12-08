@@ -1,0 +1,554 @@
+package securevault.servidor.operaciones;
+
+import com.auth0.jwt.JWT;
+import com.auth0.jwt.algorithms.Algorithm;
+import com.auth0.jwt.interfaces.DecodedJWT;
+import jakarta.mail.MessagingException;
+import java.io.InputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.Properties;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+import securevault.cliente.protocolo.DatosSesion;
+import securevault.cliente.protocolo.Mensaje;
+import securevault.cliente.red.ConexionProxy;
+import securevault.servidor.configuracion.Configuracion;
+import securevault.servidor.correo.EnviadorCorreo;
+import securevault.servidor.datos.ConexionBD;
+import securevault.servidor.red.ServidorTCP;
+import securevault.servidor.seguridad.Bitacora;
+import securevault.servidor.seguridad.HashContrasena;
+import securevault.servidor.seguridad.JwtUtil;
+
+public final class AutenticacionTest {
+
+    private static int pruebas;
+
+    private AutenticacionTest() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        String ruta = System.getProperty("securevault.pruebas.config");
+        if (ruta == null) { throw new IllegalStateException("Falta -Dsecurevault.pruebas.config."); }
+        Properties configuracionPrueba = new Properties();
+        try (InputStream entrada = Files.newInputStream(Paths.get(ruta))) { configuracionPrueba.load(entrada); }
+        for (String nombre : new String[] {"smtp.keystore", "smtp.keystore.password"}) {
+            if (configuracionPrueba.getProperty(nombre, "").isEmpty()) {
+                throw new IllegalStateException("Falta la propiedad de pruebas: " + nombre);
+            }
+        }
+        System.setProperty("javax.net.ssl.trustStore", configuracionPrueba.getProperty("smtp.keystore"));
+        System.setProperty("javax.net.ssl.trustStorePassword", configuracionPrueba.getProperty("smtp.keystore.password"));
+        try (Entorno e = new Entorno(Paths.get(ruta))) {
+            probarCorreoTLS(e);
+            probarCredenciales(e);
+            probarFlujoCompleto(e);
+            probarIntentos(e);
+            probarExpiracion(e);
+            probarDesafios(e);
+            probarConcurrencia(e);
+            probarFalloCorreo(e);
+            probarBitacora(e);
+            probarFalloBitacora(e);
+        }
+        System.out.println("Pruebas de autenticacion superadas: " + pruebas + ".");
+    }
+
+    private static void probarCorreoTLS(Entorno e) throws Exception {
+        try (SmtpTLS receptor = new SmtpTLS(e)) {
+            e.correo.smtpReal = true;
+            try {
+                String desafio = e.nuevoDesafio();
+                try (Mensaje r = e.verificar(desafio, e.correo.codigo.clone())) {
+                    comprobar(r.getEstado() == 200, "No se completo MFA con envio SMTP real por TLS.");
+                }
+                comprobar(receptor.cuerpo.get() != null && receptor.cuerpo.get().contains(
+                        "Tu codigo de verificacion es: " + new String(e.correo.codigo)),
+                        "El correo no contiene el codigo enviado.");
+            } finally { e.correo.smtpReal = false; }
+        }
+    }
+
+    private static void probarCredenciales(Entorno e) throws Exception {
+        int envios = e.correo.envios;
+        try (Mensaje r = e.iniciar(e.username, "incorrecta".toCharArray())) {
+            comprobar(r.getEstado() == 401 && e.texto(r).equals("CREDENCIALES_INVALIDAS"),
+                    "Se acepto una contrasena incorrecta.");
+        }
+        try (Mensaje r = e.iniciar("no_existe", e.contrasena.clone())) {
+            comprobar(r.getEstado() == 401 && e.texto(r).equals("CREDENCIALES_INVALIDAS"),
+                    "La respuesta permite enumerar usuarios.");
+        }
+        try (Mensaje r = e.iniciar("' OR '1'='1", e.contrasena.clone())) {
+            comprobar(r.getEstado() == 401, "La consulta no resistio la entrada SQL.");
+        }
+        comprobar(e.correo.envios == envios, "Se envio correo sin validar la contrasena.");
+        byte[] sal = HashContrasena.nuevaSal();
+        byte[] derivado = HashContrasena.derivar(e.contrasena, sal);
+        comprobar(derivado.length == 32 && sal.length == 16, "El hash no cabe en el esquema existente.");
+        comprobar(!HashContrasena.verificar(e.contrasena, "CAMBIAR_HASH_PBKDF2", "CAMBIAR_SALT"),
+                "Se aceptaron credenciales provisionales.");
+        Arrays.fill(sal, (byte) 0);
+        Arrays.fill(derivado, (byte) 0);
+    }
+
+    private static void probarFlujoCompleto(Entorno e) throws Exception {
+        String desafio = e.nuevoDesafio();
+        comprobarBorrado(e.correo.referenciaOriginal);
+        char[] codigo = e.correo.codigo.clone();
+        char[] incorrecto = codigo.clone();
+        incorrecto[0] = incorrecto[0] == '0' ? '1' : '0';
+        try (Mensaje r = e.verificar(desafio, incorrecto)) {
+            comprobar(r.getEstado() == 422, "No se rechazo el codigo incorrecto.");
+        }
+        String token;
+        try (Mensaje r = e.verificar(desafio, codigo.clone())) {
+            comprobar(r.getEstado() == 200, "No se completo el acceso.");
+            token = e.texto(r);
+        }
+        DecodedJWT acceso = e.jwt.verificarAcceso(token);
+        comprobar(acceso.getSubject().equals(Integer.toString(e.idUsuario))
+                && acceso.getClaim("rol").asString().equals("OPERADOR")
+                && acceso.getClaim("username").asString().equals(e.username),
+                "El token no conserva la identidad real del servidor.");
+        comprobar(acceso.getExpiresAt().after(new Date()) && acceso.getId() != null,
+                "El token carece de expiracion o identificador.");
+        try (Mensaje r = e.verificar(desafio, codigo)) {
+            comprobar(r.getEstado() == 409, "Se reutilizo un codigo.");
+        }
+        esperarRechazo(() -> e.jwt.verificarAcceso(desafio));
+        esperarRechazo(() -> e.jwt.verificarDesafio(token));
+        int ultimo = token.lastIndexOf('.') + 1;
+        String alterado = token.substring(0, ultimo) + (token.charAt(ultimo) == 'A' ? 'B' : 'A')
+                + token.substring(ultimo + 1);
+        esperarRechazo(() -> e.jwt.verificarAcceso(alterado));
+        byte[] invalido = new byte[] {1, 2, 3};
+        try (Mensaje r = e.enviar("INICIAR_SESION", invalido)) {
+            comprobar(r.getEstado() == 400, "Se acepto un cuerpo invalido.");
+        }
+    }
+
+    private static void probarIntentos(Entorno e) throws Exception {
+        String desafio = e.nuevoDesafio();
+        char[] incorrecto = e.correo.codigo.clone();
+        incorrecto[0] = incorrecto[0] == '0' ? '1' : '0';
+        for (int intento = 0; intento < 3; intento++) {
+            try (Mensaje r = e.verificar(desafio, incorrecto.clone())) {
+                comprobar(r.getEstado() == (intento == 2 ? 423 : 422), "Limite de intentos incorrecto.");
+            }
+        }
+        Arrays.fill(incorrecto, '\0');
+        try (Mensaje r = e.verificar(desafio, e.correo.codigo.clone())) {
+            comprobar(r.getEstado() == 423, "Un codigo agotado permitio acceso.");
+        }
+    }
+
+    private static void probarExpiracion(Entorno e) throws Exception {
+        String desafio = e.nuevoDesafio();
+        int id = e.jwt.verificarDesafio(desafio).getClaim("codigo").asInt();
+        try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                "UPDATE codigos_verificacion SET fecha_expiracion = ? WHERE id_codigo = ?")) {
+            q.setLong(1, System.currentTimeMillis() - 1000);
+            q.setInt(2, id);
+            q.executeUpdate();
+        }
+        try (Mensaje r = e.verificar(desafio, e.correo.codigo.clone())) {
+            comprobar(r.getEstado() == 410, "Se acepto un codigo vencido.");
+        }
+        String expirado = JWT.create().withIssuer("SecureVault").withAudience("securevault-mfa")
+                .withSubject(Integer.toString(e.idUsuario)).withJWTId(UUID.randomUUID().toString())
+                .withClaim("tipo", "DESAFIO_MFA").withClaim("codigo", id)
+                .withIssuedAt(Date.from(Instant.now().minusSeconds(120)))
+                .withExpiresAt(Date.from(Instant.now().minusSeconds(60)))
+                .sign(Algorithm.HMAC256(e.secretoJwt));
+        try (Mensaje r = e.verificar(expirado, e.correo.codigo.clone())) {
+            comprobar(r.getEstado() == 410, "Se acepto una referencia vencida.");
+        }
+    }
+
+    private static void probarDesafios(Entorno e) throws Exception {
+        String desafio = e.nuevoDesafio();
+        int ultimo = desafio.lastIndexOf('.') + 1;
+        String alterado = desafio.substring(0, ultimo) + (desafio.charAt(ultimo) == 'A' ? 'B' : 'A')
+                + desafio.substring(ultimo + 1);
+        try (Mensaje r = e.verificar(alterado, e.correo.codigo.clone())) {
+            comprobar(r.getEstado() == 401, "Se acepto una referencia manipulada.");
+        }
+        char[] primera = e.correo.codigo.clone();
+        String segundo = e.nuevoDesafio();
+        char[] segunda = e.correo.codigo.clone();
+        try (Mensaje r = e.verificar(desafio, primera)) {
+            comprobar(r.getEstado() == 200, "La referencia no identifica su propio intento.");
+        }
+        try (Mensaje r = e.verificar(segundo, segunda)) {
+            comprobar(r.getEstado() == 200, "Los intentos se mezclaron.");
+        }
+    }
+
+    private static void probarConcurrencia(Entorno e) throws Exception {
+        String desafio = e.nuevoDesafio();
+        char[] codigo = e.correo.codigo.clone();
+        ExecutorService ejecutor = Executors.newFixedThreadPool(2);
+        try {
+            Future<ServicioSesion.Resultado> a = ejecutor.submit(() -> e.servicio.verificar(desafio, codigo.clone()));
+            Future<ServicioSesion.Resultado> b = ejecutor.submit(() -> e.servicio.verificar(desafio, codigo.clone()));
+            int ra = a.get().estado;
+            int rb = b.get().estado;
+            comprobar((ra == 200 && rb == 409) || (ra == 409 && rb == 200),
+                    "Se consumio el codigo mas de una vez.");
+        } finally {
+            Arrays.fill(codigo, '\0');
+            ejecutor.shutdownNow();
+        }
+    }
+
+    private static void probarFalloCorreo(Entorno e) throws Exception {
+        e.correo.fallar = true;
+        try (Mensaje r = e.iniciar(e.username, e.contrasena.clone())) {
+            comprobar(r.getEstado() == 503 && e.texto(r).equals("CORREO_NO_DISPONIBLE"),
+                    "El fallo de correo se trato como exito.");
+        } finally {
+            e.correo.fallar = false;
+        }
+        try (Connection c = e.admin(); Statement q = c.createStatement();
+             ResultSet r = q.executeQuery("SELECT usado FROM codigos_verificacion ORDER BY id_codigo DESC LIMIT 1")) {
+            comprobar(r.next() && r.getBoolean(1), "Un envio fallido dejo el codigo habilitado.");
+        }
+        comprobarBorrado(e.correo.referenciaOriginal);
+        try {
+            new EnviadorCorreo(e.configuracion).enviar("prueba@example.invalid", new char[] {'0','0','0','0','0','0'});
+            throw new AssertionError("Se envio correo a un servidor SMTP inexistente.");
+        } catch (MessagingException ex) {
+            pruebas++;
+        }
+    }
+
+    private static void probarBitacora(Entorno e) throws Exception {
+        String anterior = String.format("%064d", 0);
+        int eventos = 0;
+        try (Connection c = e.admin(); Statement q = c.createStatement();
+             ResultSet r = q.executeQuery("SELECT * FROM bitacora_seguridad ORDER BY id_evento")) {
+            while (r.next()) {
+                int valor = r.getInt("id_usuario");
+                Integer usuario = r.wasNull() ? null : valor;
+                String calculado = Bitacora.calcularHash(r.getString("fecha_evento"), usuario,
+                        r.getString("username_actor"), r.getString("accion"), r.getString("recurso"),
+                        r.getString("resultado"), r.getString("detalle"), r.getString("hash_anterior"));
+                if (!anterior.equals(r.getString("hash_anterior")) || !calculado.equals(r.getString("hash_actual"))) {
+                    throw new AssertionError("La cadena de bitacora no es integra.");
+                }
+                anterior = calculado;
+                eventos++;
+            }
+        }
+        comprobar(eventos >= 10, "No se registraron los eventos de autenticacion.");
+        comprobar(e.correo.envios > 0, "No se ejercito el envio controlado.");
+    }
+
+    private static void probarFalloBitacora(Entorno e) throws Exception {
+        String desafio = e.nuevoDesafio();
+        try (Connection c = e.admin(); Statement q = c.createStatement()) {
+            q.execute("REVOKE INSERT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
+        }
+        try {
+            try (Mensaje r = e.verificar(desafio, e.correo.codigo.clone())) {
+                comprobar(r.getEstado() == 503, "Se concedio acceso sin registrar el evento.");
+            }
+        } finally {
+            try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                q.execute("GRANT INSERT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
+            }
+        }
+        try (Mensaje r = e.verificar(desafio, e.correo.codigo.clone())) {
+            comprobar(r.getEstado() == 200, "El fallo de bitacora no revirtio el consumo del codigo.");
+        }
+    }
+
+    private static void comprobarBorrado(char[] contenido) {
+        for (char caracter : contenido) { if (caracter != '\0') { throw new AssertionError("Se conservo el secreto."); } }
+        pruebas++;
+    }
+
+    private static void esperarRechazo(Accion accion) throws Exception {
+        try { accion.ejecutar(); } catch (IllegalArgumentException | com.auth0.jwt.exceptions.JWTVerificationException ex) {
+            pruebas++;
+            return;
+        }
+        throw new AssertionError("Se acepto un token invalido.");
+    }
+
+    private static void comprobar(boolean condicion, String mensaje) {
+        if (!condicion) { throw new AssertionError(mensaje); }
+        pruebas++;
+    }
+
+    private interface Accion { void ejecutar() throws Exception; }
+
+    private static final class CorreoControlado extends EnviadorCorreo {
+        private char[] codigo = new char[0];
+        private char[] referenciaOriginal;
+        private int envios;
+        private boolean fallar;
+        private boolean smtpReal;
+
+        private CorreoControlado(Configuracion configuracion) { super(configuracion); }
+
+        @Override
+        public void enviar(String destinatario, char[] captura) throws MessagingException {
+            Arrays.fill(codigo, '\0');
+            codigo = captura.clone();
+            referenciaOriginal = captura;
+            envios++;
+            if (fallar) { throw new MessagingException("Fallo controlado."); }
+            if (smtpReal) { super.enviar(destinatario, captura); }
+        }
+    }
+
+    private static final class SmtpTLS implements AutoCloseable {
+        private final SSLServerSocket escucha;
+        private final Thread hilo;
+        private final AtomicReference<String> cuerpo = new AtomicReference<>();
+        private final AtomicReference<Throwable> fallo = new AtomicReference<>();
+
+        private SmtpTLS(Entorno e) throws Exception {
+            KeyStore almacen = KeyStore.getInstance("JKS");
+            char[] clave = e.propiedades.getProperty("smtp.keystore.password").toCharArray();
+            try (InputStream entrada = Files.newInputStream(Paths.get(e.propiedades.getProperty("smtp.keystore")))) {
+                almacen.load(entrada, clave);
+            }
+            KeyManagerFactory administradores = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            administradores.init(almacen, clave);
+            Arrays.fill(clave, '\0');
+            SSLContext contexto = SSLContext.getInstance("TLSv1.2");
+            contexto.init(administradores.getKeyManagers(), null, null);
+            escucha = (SSLServerSocket) contexto.getServerSocketFactory().createServerSocket();
+            escucha.bind(new java.net.InetSocketAddress("127.0.0.1", e.configuracion.getSmtpPuerto()));
+            escucha.setSoTimeout(10000);
+            hilo = new Thread(() -> {
+                try (SSLSocket socket = (SSLSocket) escucha.accept()) {
+                    socket.setSoTimeout(10000);
+                    try (BufferedReader entrada = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                         PrintWriter salida = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))) {
+                        responder(salida, "220 localhost prueba");
+                        String linea;
+                        while ((linea = entrada.readLine()) != null) {
+                            if (linea.startsWith("EHLO")) {
+                                responder(salida, "250-localhost\r\n250 AUTH PLAIN");
+                            } else if (linea.startsWith("AUTH PLAIN")) {
+                                responder(salida, "235 Autenticado");
+                            } else if (linea.startsWith("MAIL FROM") || linea.startsWith("RCPT TO")) {
+                                responder(salida, "250 Aceptado");
+                            } else if (linea.equals("DATA")) {
+                                responder(salida, "354 Envia el contenido");
+                                StringBuilder texto = new StringBuilder();
+                                while ((linea = entrada.readLine()) != null && !linea.equals(".")) {
+                                    texto.append(linea).append('\n');
+                                }
+                                cuerpo.set(texto.toString());
+                                responder(salida, "250 Recibido");
+                            } else if (linea.equals("QUIT")) {
+                                responder(salida, "221 Cerrando");
+                                break;
+                            } else { responder(salida, "250 Aceptado"); }
+                        }
+                    }
+                } catch (Exception ex) { fallo.set(ex); }
+            });
+            hilo.start();
+        }
+
+        private static void responder(PrintWriter salida, String linea) {
+            salida.print(linea + "\r\n");
+            salida.flush();
+        }
+
+        @Override
+        public void close() throws Exception {
+            escucha.close();
+            hilo.join(5000);
+            if (fallo.get() != null || hilo.isAlive()) {
+                throw new AssertionError("Fallo la prueba SMTP por TLS.", fallo.get());
+            }
+        }
+    }
+
+    private static final class Entorno implements AutoCloseable {
+        private final Path temporal = Files.createTempDirectory("securevault-mfa-");
+        private final Properties propiedades = new Properties();
+        private final String username = "prueba_" + UUID.randomUUID().toString().substring(0, 12);
+        private final char[] contrasena = new char[] {'P','r','u','e','b','a','_','4','2','!'};
+        private final byte[] secretoJwt = new byte[32];
+        private final int idUsuario;
+        private final Configuracion configuracion;
+        private final CorreoControlado correo;
+        private final ServicioSesion servicio;
+        private final JwtUtil jwt;
+        private final ServidorTCP servidor;
+        private final ServerSocket proxy = new ServerSocket(0);
+        private final Thread hiloServidor;
+        private final Thread hiloProxy;
+        private final AtomicReference<Throwable> fallo = new AtomicReference<>();
+
+        private Entorno(Path ruta) throws Exception {
+            try (InputStream entrada = Files.newInputStream(ruta)) { propiedades.load(entrada); }
+            String url = propiedades.getProperty("bd.url", "");
+            if (!url.matches("jdbc:mysql://(127\\.0\\.0\\.1|localhost):[0-9]+/securevault_pruebas(\\?.*)?")) {
+                throw new IllegalStateException("Solo se permite una BD local llamada securevault_pruebas.");
+            }
+            Class.forName("com.mysql.cj.jdbc.Driver");
+            try (Connection c = admin()) {
+                if (!"securevault_pruebas".equals(c.getCatalog())) { throw new IllegalStateException("BD incorrecta."); }
+                byte[] sal = HashContrasena.nuevaSal();
+                byte[] hash = HashContrasena.derivar(contrasena, sal);
+                try (PreparedStatement q = c.prepareStatement("INSERT INTO usuarios (nombre, apellido_paterno, "
+                        + "username, password_hash, password_salt, correo, id_rol) VALUES ('Prueba','MFA',?,?,?,?,1)",
+                        Statement.RETURN_GENERATED_KEYS)) {
+                    q.setString(1, username);
+                    q.setString(2, HashContrasena.aHex(hash));
+                    q.setString(3, HashContrasena.aHex(sal));
+                    q.setString(4, username + "@example.invalid");
+                    q.executeUpdate();
+                    try (ResultSet r = q.getGeneratedKeys()) { r.next(); idUsuario = r.getInt(1); }
+                } finally { Arrays.fill(sal, (byte) 0); Arrays.fill(hash, (byte) 0); }
+            }
+            KeyPairGenerator generador = KeyPairGenerator.getInstance("RSA");
+            generador.initialize(2048);
+            KeyPair par = generador.generateKeyPair();
+            Files.write(temporal.resolve("privada.key"), par.getPrivate().getEncoded());
+            Files.write(temporal.resolve("publica.key"), par.getPublic().getEncoded());
+            new java.security.SecureRandom().nextBytes(secretoJwt);
+            byte[] psk = new byte[32];
+            new java.security.SecureRandom().nextBytes(psk);
+            String entorno = "SV_ACCESS_KEY_ID=prueba\nSV_PSK=" + Base64.getEncoder().encodeToString(psk)
+                    + "\nSV_JWT_SECRET=" + Base64.getEncoder().encodeToString(secretoJwt)
+                    + "\nSV_DB_PASSWORD=" + propiedades.getProperty("bd.password")
+                    + "\nSV_SMTP_USER=prueba@example.invalid\nSV_SMTP_PASSWORD=prueba\n";
+            Arrays.fill(psk, (byte) 0);
+            Files.write(temporal.resolve(".env"), entorno.getBytes(StandardCharsets.UTF_8));
+            int puerto;
+            try (ServerSocket reserva = new ServerSocket(0)) { puerto = reserva.getLocalPort(); }
+            int smtp;
+            try (ServerSocket reserva = new ServerSocket(0)) { smtp = reserva.getLocalPort(); }
+            String config = "ip.escucha=127.0.0.1\npuerto=" + puerto + "\ntrama.maximo.bytes=65536"
+                    + "\nbd.url=" + url + "\nbd.usuario=" + propiedades.getProperty("bd.usuario")
+                    + "\ntoken.minutos=4\ncodigo.minutos=5\ncodigo.intentos=3\nsmtp.host=127.0.0.1\nsmtp.puerto="
+                    + smtp + "\nsmtp.seguridad=SSL\nllave.privada.servidor.ruta=privada.key\n";
+            Path archivoServidor = temporal.resolve("servidor.properties.local");
+            Files.write(archivoServidor, config.getBytes(StandardCharsets.UTF_8));
+            configuracion = Configuracion.cargar(archivoServidor);
+            correo = new CorreoControlado(configuracion);
+            servicio = new ServicioSesion(configuracion, ConexionBD.obtenerInstancia(configuracion), correo);
+            jwt = new JwtUtil(secretoJwt);
+            servidor = new ServidorTCP(configuracion, servicio);
+            hiloServidor = new Thread(() -> {
+                try { servidor.escuchar(); } catch (Exception ex) { fallo.set(ex); }
+            });
+            hiloServidor.start();
+            Path archivoProxy = temporal.resolve("proxy.properties.local");
+            Files.write(archivoProxy, ("puerto=" + proxy.getLocalPort() + "\nservidor.ip=127.0.0.1"
+                    + "\nservidor.puerto=" + puerto + "\ntrama.maximo.bytes=65536\nlimite.peticiones.por.segundo=100"
+                    + "\ntiempo.espera.cliente.ms=5000\ntiempo.espera.servidor.ms=15000\n").getBytes(StandardCharsets.UTF_8));
+            securevault.proxy.configuracion.Configuracion proxyConfig =
+                    securevault.proxy.configuracion.Configuracion.cargar(archivoProxy);
+            securevault.proxy.seguridad.LimitadorPeticiones limitador = new securevault.proxy.seguridad.LimitadorPeticiones(100);
+            hiloProxy = new Thread(() -> {
+                while (!proxy.isClosed()) {
+                    try {
+                        Socket cliente = proxy.accept();
+                        new securevault.proxy.red.ManejadorConexion(cliente, proxyConfig, limitador).run();
+                    } catch (Exception ex) { if (!proxy.isClosed()) { fallo.set(ex); } }
+                }
+            });
+            hiloProxy.start();
+            Files.write(temporal.resolve("cliente.properties.local"), ("proxy.host=127.0.0.1\nproxy.puerto="
+                    + proxy.getLocalPort() + "\ntiempo.conexion.ms=5000\ntiempo.respuesta.ms=20000"
+                    + "\ntrama.maximo.bytes=65536\nllave.publica.servidor.ruta=publica.key\n").getBytes(StandardCharsets.UTF_8));
+        }
+
+        private Connection admin() throws Exception {
+            return DriverManager.getConnection(propiedades.getProperty("bd.url"),
+                    propiedades.getProperty("bd.admin.usuario"), propiedades.getProperty("bd.admin.password"));
+        }
+
+        private Mensaje enviar(String operacion, byte[] datos) throws Exception {
+            try (Mensaje solicitud = Mensaje.solicitud(operacion, datos)) {
+                return new ConexionProxy(securevault.cliente.configuracion.Configuracion.cargar(
+                        temporal.resolve("cliente.properties.local"))).enviar(solicitud);
+            } finally { Arrays.fill(datos, (byte) 0); }
+        }
+
+        private Mensaje iniciar(String usuario, char[] clave) throws Exception {
+            try { return enviar("INICIAR_SESION", DatosSesion.codificarInicio(usuario, clave)); }
+            finally { Arrays.fill(clave, '\0'); }
+        }
+
+        private String nuevoDesafio() throws Exception {
+            try (Mensaje r = iniciar(username, contrasena.clone())) {
+                comprobar(r.getEstado() == 202, "No se genero el desafio MFA.");
+                return texto(r);
+            }
+        }
+
+        private Mensaje verificar(String desafio, char[] codigo) throws Exception {
+            try { return enviar("VERIFICAR_MFA", DatosSesion.codificarMfa(desafio, codigo)); }
+            finally { Arrays.fill(codigo, '\0'); }
+        }
+
+        private String texto(Mensaje mensaje) { return new String(mensaje.getDatos(), StandardCharsets.UTF_8); }
+
+        @Override
+        public void close() throws Exception {
+            proxy.close();
+            servidor.close();
+            hiloServidor.join(5000);
+            hiloProxy.join(5000);
+            Arrays.fill(contrasena, '\0');
+            Arrays.fill(secretoJwt, (byte) 0);
+            Arrays.fill(correo.codigo, '\0');
+            try (Connection c = admin(); Statement q = c.createStatement()) {
+                q.executeUpdate("DELETE FROM bitacora_seguridad");
+                try (PreparedStatement borrarCodigos = c.prepareStatement("DELETE FROM codigos_verificacion WHERE id_usuario = ?");
+                     PreparedStatement borrarUsuario = c.prepareStatement("DELETE FROM usuarios WHERE id_usuario = ?")) {
+                    borrarCodigos.setInt(1, idUsuario); borrarCodigos.executeUpdate();
+                    borrarUsuario.setInt(1, idUsuario); borrarUsuario.executeUpdate();
+                }
+            }
+            try (Stream<Path> archivos = Files.walk(temporal)) {
+                for (Path archivo : (Iterable<Path>) archivos.sorted(Comparator.reverseOrder())::iterator) { Files.delete(archivo); }
+            }
+            if (fallo.get() != null || hiloServidor.isAlive() || hiloProxy.isAlive()) {
+                throw new AssertionError("El entorno no termino correctamente.", fallo.get());
+            }
+        }
+    }
+}

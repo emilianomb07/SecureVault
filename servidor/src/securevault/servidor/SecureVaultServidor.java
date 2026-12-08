@@ -13,6 +13,7 @@ public class SecureVaultServidor {
         System.out.println("[SERVIDOR] Iniciando SecureVault-Servidor...");
         try {
             Configuracion config = Configuracion.cargar();
+            config.validarAutenticacion();
             ConexionBD conexionBD = ConexionBD.obtenerInstancia(config);
             if (conexionBD.probarConexion()) {
                 System.out.println("[SERVIDOR] Conexion a MySQL verificada con usuario '"

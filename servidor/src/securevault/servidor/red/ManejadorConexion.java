@@ -40,17 +40,19 @@ public final class ManejadorConexion implements Runnable {
             byte[] paquete = SobreHmac.abrir(sobre, configuracion.getAccessKeyId(), psk);
             try (CifradoHibrido.Solicitud solicitud = CifradoHibrido.abrirSolicitud(
                     paquete, privada, configuracion.getRespuestaMaximoBytes())) {
-                Mensaje mensaje = Mensaje.decodificar(solicitud.getContenido(),
+                try (Mensaje mensaje = Mensaje.decodificar(solicitud.getContenido(),
                         configuracion.getRespuestaMaximoBytes());
-                byte[] respuesta = despachador.atender(mensaje).codificar();
-                try {
-                    byte[] cifrado = solicitud.responder(respuesta);
-                    if (cifrado.length > configuracion.getRespuestaMaximoBytes()) {
-                        throw new IOException("Respuesta demasiado grande.");
+                     Mensaje resultado = despachador.atender(mensaje)) {
+                    byte[] respuesta = resultado.codificar();
+                    try {
+                        byte[] cifrado = solicitud.responder(respuesta);
+                        if (cifrado.length > configuracion.getRespuestaMaximoBytes()) {
+                            throw new IOException("Respuesta demasiado grande.");
+                        }
+                        Trama.escribir(new DataOutputStream(conexion.getOutputStream()), cifrado);
+                    } finally {
+                        Arrays.fill(respuesta, (byte) 0);
                     }
-                    Trama.escribir(new DataOutputStream(conexion.getOutputStream()), cifrado);
-                } finally {
-                    Arrays.fill(respuesta, (byte) 0);
                 }
             }
         } catch (IOException | GeneralSecurityException | SecurityException ex) {
