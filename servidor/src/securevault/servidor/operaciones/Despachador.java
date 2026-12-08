@@ -71,7 +71,7 @@ public final class Despachador {
                 try { return solicitud.responder(resultado.estado, respuesta); }
                 finally { Arrays.fill(respuesta, (byte) 0); }
             } catch (IOException ex) {
-                return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+                return datosInvalidos(solicitud, null);
             } catch (SQLException | IllegalStateException ex) {
                 return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
             } finally {
@@ -83,9 +83,12 @@ public final class Despachador {
             try {
                 String token = leerTokenPlano(contenido);
                 ServicioSesion.Resultado resultado = sesiones().cerrarSesion(token);
+                if (resultado.estado == 400 && "DATOS_INVALIDOS".equals(resultado.contenido)) {
+                    return datosInvalidos(solicitud, null);
+                }
                 return solicitud.responder(resultado.estado, resultado.contenido.getBytes(StandardCharsets.UTF_8));
             } catch (IOException ex) {
-                return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+                return datosInvalidos(solicitud, null);
             } catch (SQLException | IllegalStateException ex) {
                 return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
             } finally {
@@ -106,11 +109,13 @@ public final class Despachador {
 
     private Mensaje atenderBitacora(Mensaje solicitud) {
         byte[] contenido = solicitud.getDatos();
+        ServicioSesion.SesionActiva sesion = null;
         try {
             Autorizacion auth = autorizar(DatosBitacora.leerToken(contenido), solicitud.getOperacion(), "AUDITOR");
             if (!auth.esValida()) {
                 return solicitud.responder(auth.estadoError, auth.codigoError.getBytes(StandardCharsets.UTF_8));
             }
+            sesion = auth.sesion;
             try {
                 ServicioBitacora servicio = new ServicioBitacora(ConexionBD.obtenerInstancia(configuracion));
                 byte[] datos = "VALIDAR_BITACORA".equals(solicitud.getOperacion())
@@ -122,7 +127,7 @@ public final class Despachador {
                 return solicitud.responder(413, "BITACORA_DEMASIADO_GRANDE".getBytes(StandardCharsets.UTF_8));
             }
         } catch (IOException ex) {
-            return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+            return datosInvalidos(solicitud, sesion);
         } catch (SQLException | IllegalStateException ex) {
             return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
         } finally { Arrays.fill(contenido, (byte) 0); }
@@ -130,11 +135,12 @@ public final class Despachador {
 
     private Mensaje atenderOrden(Mensaje solicitud, String op) {
         byte[] contenido = solicitud.getDatos();
+        ServicioSesion.SesionActiva sesion = null;
         try {
             String texto = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(contenido)).toString();
             String[] campos = texto.split("\\|", -1);
             if (campos.length == 0 || campos[0].isEmpty()) {
-                return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+                return datosInvalidos(solicitud, null);
             }
             String token = new String(Base64.getDecoder().decode(campos[0]), StandardCharsets.UTF_8);
             String[] roles = rolesParaOrden(op);
@@ -143,10 +149,12 @@ public final class Despachador {
                 return solicitud.responder(auth.estadoError,
                         auth.codigoError.getBytes(StandardCharsets.UTF_8));
             }
+            sesion = auth.sesion;
             ServicioOrdenes.Resultado res = ejecutarOrden(op, auth.sesion, campos);
+            if (res.estado == 400 && "DATOS_INVALIDOS".equals(res.texto())) { return datosInvalidos(solicitud, sesion); }
             return solicitud.responder(res.estado, res.datos);
         } catch (CharacterCodingException | IllegalArgumentException ex) {
-            return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+            return datosInvalidos(solicitud, sesion);
         } catch (SQLException | IllegalStateException ex) {
             return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
         } finally {
@@ -179,15 +187,17 @@ public final class Despachador {
 
     private Mensaje atenderResolucion(Mensaje solicitud) {
         byte[] contenido = solicitud.getDatos();
+        ServicioSesion.SesionActiva sesion = null;
         try (DatosResolucion datos = DatosResolucion.leer(contenido)) {
             Autorizacion auth = autorizar(datos.getToken(), solicitud.getOperacion(), "AUTORIZADOR");
             if (!auth.esValida()) {
                 return solicitud.responder(auth.estadoError, auth.codigoError.getBytes(StandardCharsets.UTF_8));
             }
+            sesion = auth.sesion;
             ServicioOrdenes.Resultado resultado = ordenes().resolverOrden(auth.sesion, datos);
             return solicitud.responder(resultado.estado, resultado.datos);
         } catch (IOException | IllegalArgumentException ex) {
-            return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+            return datosInvalidos(solicitud, sesion);
         } catch (SQLException | IllegalStateException ex) {
             return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
         } finally { Arrays.fill(contenido, (byte) 0); }
@@ -210,7 +220,7 @@ public final class Despachador {
         } catch (SecurityException ex) {
             String codigo = "TOKEN_EXPIRADO".equals(ex.getMessage()) ? "TOKEN_EXPIRADO"
                     : "TOKEN_REVOCADO".equals(ex.getMessage()) ? "TOKEN_REVOCADO" : "TOKEN_INVALIDO";
-            registrarRechazo(null, operacion, codigo);
+            registrarRechazo(null, operacion, "ACCESO_RECHAZADO", codigo);
             return Autorizacion.rechazada(401, codigo);
         }
         if (rolesPermitidos != null && rolesPermitidos.length > 0) {
@@ -219,16 +229,25 @@ public final class Despachador {
                     return Autorizacion.permitida(sesion);
                 }
             }
-            registrarRechazo(sesion, operacion, "ROL_NO_AUTORIZADO");
+            registrarRechazo(sesion, operacion, "ACCESO_RECHAZADO", "ROL_NO_AUTORIZADO");
             return Autorizacion.rechazada(403, "ROL_NO_AUTORIZADO");
         }
         return Autorizacion.permitida(sesion);
     }
 
-    private void registrarRechazo(ServicioSesion.SesionActiva sesion, String operacion, String codigo) throws SQLException {
+    private Mensaje datosInvalidos(Mensaje solicitud, ServicioSesion.SesionActiva sesion) {
+        try {
+            registrarRechazo(sesion, solicitud.getOperacion(), "SOLICITUD_RECHAZADA", "DATOS_INVALIDOS");
+            return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+        } catch (SQLException | IllegalStateException ex) {
+            return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private void registrarRechazo(ServicioSesion.SesionActiva sesion, String operacion, String accion, String codigo) throws SQLException {
         bitacora.transaccion(ConexionBD.obtenerInstancia(configuracion), conexion -> {
             bitacora.registrar(conexion, sesion == null ? null : sesion.idUsuario,
-                    sesion == null ? "DESCONOCIDO" : sesion.username, "ACCESO_RECHAZADO",
+                    sesion == null ? "DESCONOCIDO" : sesion.username, accion,
                     "OPERACION:" + operacion, "RECHAZADO", codigo);
             return null;
         });

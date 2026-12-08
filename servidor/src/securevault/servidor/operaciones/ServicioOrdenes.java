@@ -166,6 +166,7 @@ public final class ServicioOrdenes {
         try (Connection conexion = bd.obtenerConexion()) {
             orden = ordenes.buscarPorId(conexion, idOrden);
             if (orden == null) {
+                registrarBitacora(sesion, "CONSULTA_ORDEN", "ORDEN:" + idOrden, "RECHAZADO", "ORDEN_NO_ENCONTRADA");
                 return Resultado.texto(404, "ORDEN_NO_ENCONTRADA");
             }
             if ("OPERADOR".equals(sesion.rol) && orden.idSolicitante != sesion.idUsuario) {
@@ -220,9 +221,15 @@ public final class ServicioOrdenes {
         DocumentoDAO.DocumentoCompleto doc;
         try (Connection conexion = bd.obtenerConexion()) {
             DocumentoDAO.DocumentoResumen resumen = documentos.buscarResumenPorId(conexion, idDocumento);
-            if (resumen == null) { return Resultado.texto(404, "DOCUMENTO_NO_ENCONTRADO"); }
+            if (resumen == null) {
+                registrarBitacora(sesion, "CONSULTA_DOCUMENTO", "DOCUMENTO:" + idDocumento, "RECHAZADO", "DOCUMENTO_NO_ENCONTRADO");
+                return Resultado.texto(404, "DOCUMENTO_NO_ENCONTRADO");
+            }
             OrdenDAO.OrdenRegistro orden = ordenes.buscarPorId(conexion, resumen.idOrden);
-            if (orden == null) { return Resultado.texto(404, "ORDEN_NO_ENCONTRADA"); }
+            if (orden == null) {
+                registrarBitacora(sesion, "CONSULTA_DOCUMENTO", "DOCUMENTO:" + idDocumento, "RECHAZADO", "ORDEN_NO_ENCONTRADA");
+                return Resultado.texto(404, "ORDEN_NO_ENCONTRADA");
+            }
             if ("OPERADOR".equals(sesion.rol) && orden.idSolicitante != sesion.idUsuario) {
                 registrarBitacora(sesion, "CONSULTA_DOCUMENTO", "DOCUMENTO:" + idDocumento,
                         "RECHAZADO", "ORDEN_NO_AUTORIZADA");
@@ -231,6 +238,7 @@ public final class ServicioOrdenes {
             doc = documentos.buscarPorId(conexion, idDocumento);
         }
         if (doc == null) {
+            registrarBitacora(sesion, "CONSULTA_DOCUMENTO", "DOCUMENTO:" + idDocumento, "RECHAZADO", "DOCUMENTO_NO_ENCONTRADO");
             return Resultado.texto(404, "DOCUMENTO_NO_ENCONTRADO");
         }
         String respuesta = b64(doc.nombre)
@@ -265,9 +273,11 @@ public final class ServicioOrdenes {
             autorizador = usuarios.buscarPorId(conexion, sesion.idUsuario);
         }
         if (orden == null || autorizador == null) {
+            registrarBitacora(sesion, "SOLICITUD_RESOLUCION", "ORDEN:" + idOrden, "RECHAZADO", "ORDEN_NO_ENCONTRADA");
             return Resultado.texto(400, "ORDEN_NO_ENCONTRADA");
         }
         if (!"PENDIENTE".equals(orden.estado)) {
+            registrarBitacora(sesion, "SOLICITUD_RESOLUCION", "ORDEN:" + idOrden, "RECHAZADO", "ORDEN_YA_RESUELTA");
             return Resultado.texto(400, "ORDEN_YA_RESUELTA");
         }
         if (orden.idSolicitante == sesion.idUsuario) {
@@ -340,9 +350,13 @@ public final class ServicioOrdenes {
             return bitacora.transaccion(bd, conexion -> {
                 OrdenDAO.OrdenRegistro orden = ordenes.buscarParaActualizar(conexion, idOrden);
                 if (orden == null) {
+                    bitacora.registrar(conexion, sesion.idUsuario, sesion.username, "RESOLUCION_ORDEN",
+                            "ORDEN:" + idOrden, "RECHAZADO", "ORDEN_NO_ENCONTRADA");
                     return Resultado.texto(400, "ORDEN_NO_ENCONTRADA");
                 }
                 if (!"PENDIENTE".equals(orden.estado)) {
+                    bitacora.registrar(conexion, sesion.idUsuario, sesion.username, "RESOLUCION_ORDEN",
+                            "ORDEN:" + idOrden, "RECHAZADO", "ORDEN_YA_RESUELTA");
                     return Resultado.texto(400, "ORDEN_YA_RESUELTA");
                 }
                 if (orden.idSolicitante == sesion.idUsuario) {
@@ -379,6 +393,8 @@ public final class ServicioOrdenes {
                 codigos.marcarUsado(conexion, reg.idCodigo);
                 String estadoNuevo = decision.getEstadoResultante();
                 if (!ordenes.resolver(conexion, idOrden, estadoNuevo, sesion.idUsuario, fecha, firma)) {
+                    bitacora.registrar(conexion, sesion.idUsuario, sesion.username, "RESOLUCION_ORDEN",
+                            "ORDEN:" + idOrden, "RECHAZADO", "ORDEN_YA_RESUELTA");
                     return Resultado.texto(400, "ORDEN_YA_RESUELTA");
                 }
                 bitacora.registrar(conexion, sesion.idUsuario, sesion.username,

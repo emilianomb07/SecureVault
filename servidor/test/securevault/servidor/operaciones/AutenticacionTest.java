@@ -93,6 +93,7 @@ public final class AutenticacionTest {
             probarRegistroOrden(e);
             probarConsultaOrdenes(e);
             probarResolucionOrdenes(e);
+            probarDatosInvalidos(e);
             probarBitacora(e);
             probarFalloBitacora(e);
             probarSesionClienteYCierre(e);
@@ -212,6 +213,7 @@ public final class AutenticacionTest {
                     comprobar(respuesta.getEstado() == 400, "El servidor acepto campos inesperados en la auditoria.");
                 }
             }
+            leidos = (int) contarEventos(e);
             final long ultimoAnterior = ultimoIdEvento(e);
             try {
                 String detalle = String.join("", java.util.Collections.nCopies(500, "á"));
@@ -237,7 +239,7 @@ public final class AutenticacionTest {
                     q.setLong(1, ultimoAnterior); q.executeUpdate();
                 }
             }
-            comprobar(cliente.consultar(auditor.getToken()).size() == leidos + 1, "El exceso de tamano impidio volver a consultar.");
+            comprobar(cliente.consultar(auditor.getToken()).size() == leidos, "El exceso de tamano impidio volver a consultar.");
             try (Connection c = e.admin(); Statement q = c.createStatement()) {
                 q.execute("REVOKE SELECT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
             }
@@ -390,6 +392,107 @@ public final class AutenticacionTest {
                 q.execute("GRANT INSERT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
             }
         }
+    }
+
+    private static void probarDatosInvalidos(Entorno e) throws Exception {
+        for (String operacion : new String[] {"INICIAR_SESION", "VERIFICAR_MFA", "CERRAR_SESION", "REGISTRAR_ORDEN",
+                "CONSULTAR_ORDENES", "OBTENER_DETALLE", "OBTENER_DOCUMENTO", "SOLICITAR_CODIGO_RESOLUCION",
+                "RESOLVER_ORDEN", "CONSULTAR_BITACORA", "VALIDAR_BITACORA"}) {
+            comprobarDatosInvalidos(e, operacion, new byte[0], null, "DESCONOCIDO");
+            comprobarDatosInvalidos(e, operacion, new byte[] {(byte) 0xc3, 0x28}, null, "DESCONOCIDO");
+        }
+        comprobarDatosInvalidos(e, "CERRAR_SESION", new byte[5000], null, "DESCONOCIDO");
+        securevault.cliente.configuracion.Configuracion config = securevault.cliente.configuracion.Configuracion.cargar(
+                e.temporal.resolve("cliente.properties.local"));
+        securevault.cliente.modelo.servicio.ServicioSesion acceso = new securevault.cliente.modelo.servicio.ServicioSesion(config);
+        String referencia = acceso.iniciar(e.username, new SecretoTemporal(e.contrasena));
+        Sesion operador = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo));
+        referencia = acceso.iniciar(e.usernameAutorizador, new SecretoTemporal(e.contrasena));
+        Sesion autorizador = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo));
+        String datoReservado = "DATO_SENSIBLE_DE_PRUEBA";
+        String fecha = Long.toString(System.currentTimeMillis());
+        String documento = new String(camposCodificados("respaldo.pdf", "pdf", "%PDF-1.4"), StandardCharsets.US_ASCII);
+        try {
+            comprobarDatosInvalidos(e, "REGISTRAR_ORDEN", DatosOrdenes.codificarConsulta(operador.getToken()), e.idUsuario, e.username);
+            comprobarDatosInvalidos(e, "REGISTRAR_ORDEN", camposCodificados(operador.getToken(), "-1", datoReservado,
+                    datoReservado, fecha, "AAAA", "1", documento), e.idUsuario, e.username);
+            String documentoInvalido = new String(camposCodificados("archivo.exe", "exe", "%PDF-1.4"), StandardCharsets.US_ASCII);
+            comprobarDatosInvalidos(e, "REGISTRAR_ORDEN", camposCodificados(operador.getToken(), "1.00", datoReservado,
+                    datoReservado, fecha, "AAAA", "1", documentoInvalido), e.idUsuario, e.username);
+            comprobarDatosInvalidos(e, "CONSULTAR_ORDENES", camposCodificados(operador.getToken(), "extra"), e.idUsuario, e.username);
+            comprobarDatosInvalidos(e, "OBTENER_DETALLE", camposCodificados(operador.getToken(), "0"), e.idUsuario, e.username);
+            comprobarDatosInvalidos(e, "OBTENER_DOCUMENTO", camposCodificados(operador.getToken(), "%%%"), e.idUsuario, e.username);
+            comprobarDatosInvalidos(e, "SOLICITAR_CODIGO_RESOLUCION", camposCodificados(autorizador.getToken(), "0", "AUTORIZAR"),
+                    e.idAutorizador, e.usernameAutorizador);
+            comprobarDatosInvalidos(e, "SOLICITAR_CODIGO_RESOLUCION", camposCodificados(autorizador.getToken(), "1", "OTRA"),
+                    e.idAutorizador, e.usernameAutorizador);
+            comprobarDatosInvalidos(e, "RESOLVER_ORDEN", camposCodificados(autorizador.getToken(), "1", "AUTORIZAR", fecha, "12a456", "AAAA"),
+                    null, "DESCONOCIDO");
+
+            long antes = contarEventos(e);
+            try (Mensaje r = e.enviar("REGISTRAR_ORDEN", camposCodificados(operador.getToken(), "1.00", datoReservado,
+                    datoReservado, fecha, "AAAA", "1", documento))) {
+                comprobar(r.getEstado() == 400 && e.texto(r).equals("FIRMA_INVALIDA"), "La firma invalida no conservo su rechazo especifico.");
+            }
+            comprobar(contarEventos(e) == antes + 1, "Se duplico el evento de firma invalida.");
+            comprobarUltimoEvento(e, e.idUsuario, e.username, "REGISTRO_ORDEN", "ORDEN", "RECHAZADO", "FIRMA_INVALIDA");
+            try (Mensaje r = e.enviar("OBTENER_DETALLE", DatosOrdenes.codificarIdentificador(operador.getToken(), Integer.MAX_VALUE))) {
+                comprobar(r.getEstado() == 404, "La orden inexistente produjo un estado inesperado.");
+            }
+            comprobarUltimoEvento(e, e.idUsuario, e.username, "CONSULTA_ORDEN", "ORDEN:" + Integer.MAX_VALUE, "RECHAZADO", "ORDEN_NO_ENCONTRADA");
+            try (Mensaje r = e.enviar("OBTENER_DOCUMENTO", DatosOrdenes.codificarIdentificador(operador.getToken(), Integer.MAX_VALUE))) {
+                comprobar(r.getEstado() == 404, "El documento inexistente produjo un estado inesperado.");
+            }
+            comprobarUltimoEvento(e, e.idUsuario, e.username, "CONSULTA_DOCUMENTO", "DOCUMENTO:" + Integer.MAX_VALUE, "RECHAZADO", "DOCUMENTO_NO_ENCONTRADO");
+            try (Mensaje r = e.enviar("SOLICITAR_CODIGO_RESOLUCION", DatosOrdenes.codificarSolicitudResolucion(
+                    autorizador.getToken(), Integer.MAX_VALUE, Decision.AUTORIZAR))) {
+                comprobar(r.getEstado() == 400, "La solicitud de codigo para orden inexistente produjo un estado inesperado.");
+            }
+            comprobarUltimoEvento(e, e.idAutorizador, e.usernameAutorizador, "SOLICITUD_RESOLUCION", "ORDEN:" + Integer.MAX_VALUE,
+                    "RECHAZADO", "ORDEN_NO_ENCONTRADA");
+            for (String sensible : new String[] {operador.getToken(), autorizador.getToken(), datoReservado, documentoInvalido}) {
+                try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                        "SELECT COUNT(*) FROM bitacora_seguridad WHERE LOCATE(?, CONCAT_WS('|', username_actor, accion, recurso, resultado, detalle))>0")) {
+                    q.setString(1, sensible);
+                    try (ResultSet r = q.executeQuery()) { r.next(); comprobar(r.getInt(1) == 0, "Se guardo contenido recibido en un rechazo por datos invalidos."); }
+                }
+            }
+            antes = contarEventos(e);
+            try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                q.execute("REVOKE INSERT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
+            }
+            try {
+                try (Mensaje r = e.enviar("INICIAR_SESION", new byte[0])) {
+                    comprobar(r.getEstado() == 503, "Se oculto el fallo de registro de una solicitud mal formada.");
+                }
+                try (Mensaje r = e.enviar("OBTENER_DETALLE", camposCodificados(operador.getToken(), "0"))) {
+                    comprobar(r.getEstado() == 503, "Se oculto el fallo de registro de datos invalidos con sesion.");
+                }
+                comprobar(contarEventos(e) == antes, "El fallo de registro dejo eventos parciales.");
+            } finally {
+                try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                    q.execute("GRANT INSERT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
+                }
+            }
+        } finally {
+            acceso.cerrar(operador.getToken()); acceso.cerrar(autorizador.getToken());
+            operador.close(); autorizador.close();
+        }
+    }
+
+    private static void comprobarDatosInvalidos(Entorno e, String operacion, byte[] contenido, Integer usuario, String actor) throws Exception {
+        long antes = contarEventos(e);
+        try (Mensaje r = e.enviar(operacion, contenido)) {
+            comprobar(r.getEstado() == 400 && e.texto(r).equals("DATOS_INVALIDOS"), "No se rechazo el cuerpo invalido en " + operacion);
+        }
+        comprobar(contarEventos(e) == antes + 1, "El rechazo debe generar exactamente un evento.");
+        comprobarUltimoEvento(e, usuario, actor, "SOLICITUD_RECHAZADA", "OPERACION:" + operacion, "RECHAZADO", "DATOS_INVALIDOS");
+    }
+
+    private static byte[] camposCodificados(String... campos) {
+        String[] codificados = new String[campos.length];
+        for (int i = 0; i < campos.length; i++) { codificados[i] = Base64.getEncoder().encodeToString(campos[i].getBytes(StandardCharsets.UTF_8)); }
+        return String.join("|", codificados).getBytes(StandardCharsets.US_ASCII);
     }
 
     private static void comprobarUltimoEvento(Entorno e, Integer usuario, String actor, String accion,

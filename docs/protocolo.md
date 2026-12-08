@@ -64,8 +64,8 @@ para sobrescribir sus datos. Las respuestas se mantienen cifradas en transporte.
 
 `bitacora.md` describe `CONSULTAR_BITACORA` y `VALIDAR_BITACORA`, exclusivas del
 auditor, y sus respuestas por registro. Utilizan el mismo canal y mensaje interno.
-El servidor registra la consulta de bitacora y los rechazos de autenticacion o
-rol de operaciones protegidas. Si falla ese registro, devuelve 503 sin confirmar
+El servidor registra la consulta de bitacora, los rechazos de autenticacion o
+rol y las solicitudes de negocio con datos invalidos. Si falla ese registro, devuelve 503 sin confirmar
 una operacion exitosa ni entregar sus datos.
 
 ## Cifrado

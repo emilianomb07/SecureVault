@@ -113,6 +113,18 @@ codigos MFA ni el cuerpo de la solicitud. Si no se puede registrar, se responde
 503 y la operacion protegida no se ejecuta. Inicio de sesion, MFA y cierre
 conservan los registros que ya generan sus propios servicios.
 
+Los cuerpos mal formados y los datos rechazados con 400 DATOS_INVALIDOS generan
+`SOLICITUD_RECHAZADA`, recurso `OPERACION:nombre`, resultado RECHAZADO y detalle
+DATOS_INVALIDOS. Se cubren inicio, verificacion y cierre de sesion, ordenes y
+bitacora. Si la sesion ya fue verificada, se conserva su actor; si el formato
+impidio verificarla, se registra ID nulo y DESCONOCIDO. No se guardan los campos
+recibidos ni los mensajes de excepcion. Si falla el registro, se devuelve 503.
+
+Los rechazos especificos de firma, orden resuelta y recursos inexistentes
+conservan sus eventos de negocio y sus codigos, sin agregar un segundo evento
+generico. La comprobacion tecnica COMPROBAR_CONEXION y los paquetes rechazados
+antes de llegar al despachador conservan el tratamiento del protocolo.
+
 ## Comprobacion de integridad
 
 En una transaccion coordinada por el bloqueo existente de `Bitacora`, el servidor
@@ -167,5 +179,7 @@ invalidos, exceso de tamano y fallo de SELECT. Incluye alteraciones reales de la
 BD aislada, resultados por registro, registro de ejecucion, rollback si falla
 INSERT y auditorias concurrentes. Tambien comprueba los eventos de consulta y
 rechazo, identidad verificada, ausencia de tokens y bloqueo si no puede registrar.
+Incluye solicitudes mal formadas, validaciones de dominio, documentos invalidos,
+recursos inexistentes y ausencia de eventos duplicados al rechazar una firma.
 La preparacion sigue
 `autenticacion.md`; no se modifica la base principal.
