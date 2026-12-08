@@ -22,12 +22,14 @@
             <TableColumn fx:id="colAccion" text="Acción" prefWidth="235.0" />
             <TableColumn fx:id="colRecurso" text="Recurso" prefWidth="190.0" />
             <TableColumn fx:id="colResultado" text="Resultado" prefWidth="150.0" />
+            <TableColumn fx:id="colIntegridad" text="Integridad" prefWidth="110.0" />
         </columns>
     </TableView>
     <Label text="Selecciona un registro para consultar todos sus datos." />
     <TextArea fx:id="taDetalleEvento" editable="false" wrapText="true" prefHeight="220.0" />
     <HBox spacing="10.0">
         <Button fx:id="btnActualizarBitacora" text="Actualizar" onAction="#actualizar" />
+        <Button fx:id="btnValidarBitacora" text="Validar" onAction="#validar" />
         <Button fx:id="btnVolverMenu" text="Volver al menú" onAction="#volver" />
     </HBox>
     <Label fx:id="lbEstado" minHeight="42.0" wrapText="true" />

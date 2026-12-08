@@ -91,7 +91,7 @@ public final class Despachador {
             }
         }
         if ("RESOLVER_ORDEN".equals(op)) { return atenderResolucion(solicitud); }
-        if ("CONSULTAR_BITACORA".equals(op)) { return atenderBitacora(solicitud); }
+        if ("CONSULTAR_BITACORA".equals(op) || "VALIDAR_BITACORA".equals(op)) { return atenderBitacora(solicitud); }
         if ("REGISTRAR_ORDEN".equals(op)
                 || "CONSULTAR_ORDENES".equals(op)
                 || "OBTENER_DETALLE".equals(op)
@@ -110,8 +110,10 @@ public final class Despachador {
                 return solicitud.responder(auth.estadoError, auth.codigoError.getBytes(StandardCharsets.UTF_8));
             }
             try {
-                byte[] datos = new ServicioBitacora(ConexionBD.obtenerInstancia(configuracion))
-                        .consultar(configuracion.getRespuestaMaximoBytes());
+                ServicioBitacora servicio = new ServicioBitacora(ConexionBD.obtenerInstancia(configuracion));
+                byte[] datos = "VALIDAR_BITACORA".equals(solicitud.getOperacion())
+                        ? servicio.validar(auth.sesion, configuracion.getRespuestaMaximoBytes())
+                        : servicio.consultar(configuracion.getRespuestaMaximoBytes());
                 try { return solicitud.responder(200, datos); }
                 finally { Arrays.fill(datos, (byte) 0); }
             } catch (IOException ex) {

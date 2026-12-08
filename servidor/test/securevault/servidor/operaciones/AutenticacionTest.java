@@ -49,6 +49,7 @@ import securevault.cliente.modelo.servicio.ErrorOrdenException;
 import securevault.cliente.modelo.servicio.ServicioBitacora;
 import securevault.cliente.modelo.servicio.ErrorBitacoraException;
 import securevault.cliente.modelo.pojo.RegistroBitacora;
+import securevault.cliente.modelo.pojo.ResultadoAuditoria;
 import securevault.cliente.seguridad.SecretoTemporal;
 import securevault.servidor.protocolo.DatosResolucion;
 import securevault.cliente.red.ConexionProxy;
@@ -149,6 +150,8 @@ public final class AutenticacionTest {
             try (Sesion sesion = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo))) {
                 try { cliente.consultar(sesion.getToken()); throw new AssertionError("Un rol ajeno consulto la bitacora."); }
                 catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 403, "No se comprobo el rol en el servidor."); }
+                try { cliente.validar(sesion.getToken()); throw new AssertionError("Un rol ajeno ejecuto auditoria."); }
+                catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 403, "No se comprobo el rol al validar."); }
                 acceso.cerrar(sesion.getToken());
             }
         }
@@ -190,10 +193,17 @@ public final class AutenticacionTest {
             RegistroBitacora prueba = registros.get(registros.size() - 1);
             comprobar(prueba.getIdUsuario() == null && prueba.getUsernameActor().equals("Usuario | á")
                     && prueba.getDetalle().equals("Detalle | completo\nSegunda línea"), "Se perdieron valores nulos o caracteres especiales.");
+            probarAuditoriaBitacora(e, cliente, auditor, registros);
+            registros = cliente.consultar(auditor.getToken());
+            leidos = registros.size();
+            ultimo = registros.get(registros.size() - 1).getIdEvento();
             for (byte[] datos : new byte[][] {new byte[0], "%%%".getBytes(StandardCharsets.US_ASCII),
                     "YQ==|Yg==".getBytes(StandardCharsets.US_ASCII)}) {
-                try (Mensaje respuesta = e.enviar("CONSULTAR_BITACORA", datos)) {
+                try (Mensaje respuesta = e.enviar("CONSULTAR_BITACORA", datos.clone())) {
                     comprobar(respuesta.getEstado() == 400, "El servidor acepto campos inesperados en la consulta.");
+                }
+                try (Mensaje respuesta = e.enviar("VALIDAR_BITACORA", datos.clone())) {
+                    comprobar(respuesta.getEstado() == 400, "El servidor acepto campos inesperados en la auditoria.");
                 }
             }
             final long ultimoAnterior = ultimo;
@@ -210,6 +220,10 @@ public final class AutenticacionTest {
                     comprobar(ex.getEstado() == 413 && ex.getCodigo().equals("BITACORA_DEMASIADO_GRANDE"),
                             "No se informo el exceso del paquete completo.");
                 }
+                long eventosAntes = contarEventos(e);
+                try { cliente.validar(auditor.getToken()); throw new AssertionError("Se permitio una auditoria excesiva o parcial."); }
+                catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 413, "No se informo el exceso en auditoria."); }
+                comprobar(contarEventos(e) == eventosAntes, "Una auditoria sin respuesta completa registro un exito.");
             } finally {
                 try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("DELETE FROM bitacora_seguridad WHERE id_evento>?")) {
                     q.setLong(1, ultimoAnterior); q.executeUpdate();
@@ -222,6 +236,8 @@ public final class AutenticacionTest {
             try {
                 try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se oculto el fallo de acceso a la BD."); }
                 catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 503, "El fallo de consulta no produjo 503."); }
+                try { cliente.validar(auditor.getToken()); throw new AssertionError("Se oculto el fallo de lectura en la auditoria."); }
+                catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 503, "El fallo de lectura al validar no produjo 503."); }
             } finally {
                 try (Connection c = e.admin(); Statement q = c.createStatement()) {
                     q.execute("GRANT SELECT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
@@ -230,7 +246,98 @@ public final class AutenticacionTest {
             acceso.cerrar(auditor.getToken());
             try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se consulto con un token revocado."); }
             catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 401, "No se rechazo la sesion revocada."); }
+            try { cliente.validar(auditor.getToken()); throw new AssertionError("Se valido con un token revocado."); }
+            catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 401, "La auditoria acepto una sesion revocada."); }
         } finally { cambiarRol(e, 1); }
+    }
+
+    private static void probarAuditoriaBitacora(Entorno e, ServicioBitacora cliente, Sesion auditor,
+            java.util.List<RegistroBitacora> originales) throws Exception {
+        java.util.List<ResultadoAuditoria> integra = cliente.validar(auditor.getToken());
+        comprobar(integra.size() == originales.size() && integra.stream().allMatch(ResultadoAuditoria::esValido),
+                "No se valido la cadena real completa.");
+        java.util.List<RegistroBitacora> despues = cliente.consultar(auditor.getToken());
+        RegistroBitacora ejecucion = despues.get(despues.size() - 1);
+        comprobar(despues.size() == integra.size() + 1 && ejecucion.getAccion().equals("AUDITORIA_INTEGRIDAD")
+                && ejecucion.getIdUsuario() == e.idUsuario && ejecucion.getUsernameActor().equals(e.username)
+                && ejecucion.getDetalle().equals("REVISADOS:" + integra.size() + ";INVALIDOS:0"),
+                "La ejecucion no quedo registrada despues de los datos revisados.");
+        RegistroBitacora original = originales.get(1);
+        long siguiente = originales.get(2).getIdEvento();
+        try {
+            cambiarEvento(e, original.getIdEvento(), "Contenido alterado de prueba", original.getHashAnterior(), original.getHashActual());
+            java.util.List<ResultadoAuditoria> contenido = cliente.validar(auditor.getToken());
+            ResultadoAuditoria alterado = contenido.stream().filter(r -> r.getRegistro().getIdEvento() == original.getIdEvento()).findFirst().get();
+            comprobar(!alterado.esValido() && alterado.getMotivo().contains("contenido")
+                    && alterado.getRegistro().getDetalle().equals("Contenido alterado de prueba"),
+                    "No se identifico el contenido alterado en la BD.");
+            comprobar(contenido.stream().filter(r -> r.getRegistro().getIdEvento() == siguiente).findFirst().get().esValido(),
+                    "Se invalidaron registros sin ruptura del enlace guardado.");
+            comprobar(cliente.consultar(auditor.getToken()).stream().filter(r -> r.getIdEvento() == original.getIdEvento())
+                    .findFirst().get().getDetalle().equals("Contenido alterado de prueba"), "La auditoria reparo datos sin autorizacion.");
+
+            String hashAlterado = String.join("", java.util.Collections.nCopies(64, "a"));
+            cambiarEvento(e, original.getIdEvento(), original.getDetalle(), original.getHashAnterior(), hashAlterado);
+            java.util.List<ResultadoAuditoria> hash = cliente.validar(auditor.getToken());
+            comprobar(!hash.stream().filter(r -> r.getRegistro().getIdEvento() == original.getIdEvento()).findFirst().get().esValido()
+                    && hash.stream().filter(r -> r.getRegistro().getIdEvento() == siguiente).findFirst().get().getMotivo().contains("enlace"),
+                    "No se detecto el hash alterado y la ruptura siguiente en la BD.");
+
+            String detalle = "Alterado con hash recalculado";
+            String recalculado = Bitacora.calcularHash(original.getFechaEvento(), original.getIdUsuario(), original.getUsernameActor(),
+                    original.getAccion(), original.getRecurso(), original.getResultado(), detalle, original.getHashAnterior());
+            cambiarEvento(e, original.getIdEvento(), detalle, original.getHashAnterior(), recalculado);
+            java.util.List<ResultadoAuditoria> ruptura = cliente.validar(auditor.getToken());
+            comprobar(ruptura.stream().filter(r -> r.getRegistro().getIdEvento() == original.getIdEvento()).findFirst().get().esValido()
+                    && !ruptura.stream().filter(r -> r.getRegistro().getIdEvento() == siguiente).findFirst().get().esValido(),
+                    "El hash recalculado oculto la ruptura del enlace siguiente.");
+        } finally {
+            cambiarEvento(e, original.getIdEvento(), original.getDetalle(), original.getHashAnterior(), original.getHashActual());
+        }
+        long eventosAntes = contarEventos(e);
+        try (Connection c = e.admin(); Statement q = c.createStatement()) {
+            q.execute("REVOKE INSERT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
+        }
+        try {
+            try { cliente.validar(auditor.getToken()); throw new AssertionError("Se confirmo una auditoria sin registrar su ejecucion."); }
+            catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 503, "El fallo al registrar auditoria no produjo 503."); }
+            comprobar(contarEventos(e) == eventosAntes, "El fallo no revirtio la transaccion de auditoria.");
+        } finally {
+            try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                q.execute("GRANT INSERT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
+            }
+        }
+        comprobar(cliente.validar(auditor.getToken()).stream().allMatch(ResultadoAuditoria::esValido),
+                "No se recupero la auditoria tras restaurar los datos de prueba.");
+
+        ServicioSesion.SesionActiva sesion = e.servicio.validarAcceso(auditor.getToken());
+        securevault.servidor.operaciones.ServicioBitacora servicio = new securevault.servidor.operaciones.ServicioBitacora(
+                ConexionBD.obtenerInstancia(e.configuracion));
+        ExecutorService hilos = Executors.newFixedThreadPool(2);
+        try {
+            Future<byte[]> a = hilos.submit(() -> servicio.validar(sesion, 65536));
+            Future<byte[]> b = hilos.submit(() -> servicio.validar(sesion, 65536));
+            byte[] ra = a.get(); byte[] rb = b.get();
+            try {
+                java.util.List<ResultadoAuditoria> primera = securevault.cliente.protocolo.DatosBitacora.leerAuditoria(ra);
+                java.util.List<ResultadoAuditoria> segunda = securevault.cliente.protocolo.DatosBitacora.leerAuditoria(rb);
+                comprobar(Math.abs(primera.size() - segunda.size()) == 1 && primera.stream().allMatch(ResultadoAuditoria::esValido)
+                        && segunda.stream().allMatch(ResultadoAuditoria::esValido), "Las auditorias concurrentes mezclaron registros o rompieron la cadena.");
+            } finally { Arrays.fill(ra, (byte) 0); Arrays.fill(rb, (byte) 0); }
+        } finally { hilos.shutdownNow(); }
+    }
+
+    private static long contarEventos(Entorno e) throws Exception {
+        try (Connection c = e.admin(); Statement q = c.createStatement(); ResultSet r = q.executeQuery("SELECT COUNT(*) FROM bitacora_seguridad")) {
+            r.next(); return r.getLong(1);
+        }
+    }
+
+    private static void cambiarEvento(Entorno e, long id, String detalle, String anterior, String actual) throws Exception {
+        try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                "UPDATE bitacora_seguridad SET detalle=?, hash_anterior=?, hash_actual=? WHERE id_evento=?")) {
+            q.setString(1, detalle); q.setString(2, anterior); q.setString(3, actual); q.setLong(4, id); q.executeUpdate();
+        }
     }
 
     private static void probarFlujoCompleto(Entorno e) throws Exception {

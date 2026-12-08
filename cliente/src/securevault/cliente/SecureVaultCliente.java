@@ -531,18 +531,30 @@ public class SecureVaultCliente extends Application {
     public void actualizarBitacora() {
         if (!puedeConsultarBitacora() || bitacora == null) { return; }
         FXMLBitacoraController actual = bitacora;
-        actual.establecerOcupado();
+        actual.establecerOcupado("Consultando bitácora...");
         String token = sesion.getToken();
         long version = versionVista;
         ejecutar(() -> cerrada || version != versionVista ? null : servicioBitacora.consultar(token), actual::mostrarRegistros,
-                ex -> {
-                    if (ex instanceof ErrorBitacoraException) {
-                        if (((ErrorBitacoraException) ex).getEstado() == 401) {
-                            limpiarSesion(); volverAlInicio(ex.getMessage()); return;
-                        }
-                        actual.mostrarEstado(ex.getMessage());
-                    } else { actual.mostrarEstado(mensaje(ex)); }
-                }, registros -> { });
+                ex -> errorBitacora(ex, actual), registros -> { });
+    }
+
+    public void validarBitacora() {
+        if (!puedeConsultarBitacora() || bitacora == null) { return; }
+        FXMLBitacoraController actual = bitacora;
+        actual.establecerOcupado("Validando integridad de la bitácora...");
+        String token = sesion.getToken();
+        long version = versionVista;
+        ejecutar(() -> cerrada || version != versionVista ? null : servicioBitacora.validar(token), actual::mostrarAuditoria,
+                ex -> errorBitacora(ex, actual), resultados -> { });
+    }
+
+    private void errorBitacora(Exception ex, FXMLBitacoraController actual) {
+        if (ex instanceof ErrorBitacoraException) {
+            if (((ErrorBitacoraException) ex).getEstado() == 401) {
+                limpiarSesion(); volverAlInicio(ex.getMessage()); return;
+            }
+            actual.mostrarEstado(ex.getMessage());
+        } else { actual.mostrarEstado(mensaje(ex)); }
     }
 
     private void errorConsulta(Exception ex, Consumer<String> mostrarError) {

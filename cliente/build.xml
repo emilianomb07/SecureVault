@@ -162,6 +162,28 @@
             </classpath>
         </java>
     </target>
+    <target name="verificar-auditoria" depends="compile">
+        <ant antfile="../servidor/build.xml" target="compile" inheritall="false"/>
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="test" destdir="${build.test.classes.dir}"
+               includes="securevault/cliente/modelo/AuditoriaBitacoraTest.java"
+               source="${javac.source}" target="${javac.target}"
+               encoding="${source.encoding}" includeantruntime="false"
+               fork="true" executable="${platform.javac}">
+            <classpath>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="../servidor/build/classes"/>
+            </classpath>
+        </javac>
+        <java classname="securevault.cliente.modelo.AuditoriaBitacoraTest"
+              fork="true" jvm="${platform.java}" failonerror="true">
+            <classpath>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="${build.test.classes.dir}"/>
+                <pathelement location="../servidor/build/classes"/>
+            </classpath>
+        </java>
+    </target>
     <target name="verificar-bitacora" depends="compile">
         <ant antfile="../servidor/build.xml" target="compile" inheritall="false"/>
         <mkdir dir="${build.test.classes.dir}"/>

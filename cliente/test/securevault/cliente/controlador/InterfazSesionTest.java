@@ -42,6 +42,7 @@ import securevault.cliente.SecureVaultCliente;
 import securevault.cliente.configuracion.Configuracion;
 import securevault.cliente.modelo.pojo.Sesion;
 import securevault.cliente.modelo.pojo.RegistroBitacora;
+import securevault.cliente.modelo.pojo.ResultadoAuditoria;
 import securevault.cliente.modelo.servicio.ServicioBitacora;
 import securevault.cliente.modelo.servicio.ErrorBitacoraException;
 import securevault.cliente.modelo.servicio.ErrorSesionException;
@@ -77,6 +78,8 @@ public final class InterfazSesionTest {
             probarConsultaBitacora();
             probarBitacoraTardiaY401();
             probarBitacoraSinPermiso();
+            probarAuditoriaBitacora();
+            probarAuditoriaTardiaY401();
             System.out.println("Pruebas de interfaz de sesion superadas: " + pruebas + ".");
         } finally { Platform.exit(); }
     }
@@ -626,10 +629,79 @@ public final class InterfazSesionTest {
             try (Entorno e = new Entorno()) {
                 e.servicio.rol = rol;
                 e.acceder();
-                fx(() -> { e.aplicacion.abrirBitacora(); return null; });
+                fx(() -> { e.aplicacion.abrirBitacora(); e.aplicacion.validarBitacora(); return null; });
                 comprobar(fx(() -> !e.nodo("btnBitacora").isVisible() && !e.nodo("btnBitacora").isManaged()
-                        && !e.existe("tvBitacora")) && e.bitacora.consultas.get() == 0, "Un rol ajeno consulto bitacora desde el cliente.");
+                        && !e.existe("tvBitacora")) && e.bitacora.consultas.get() == 0 && e.bitacora.auditorias.get() == 0,
+                        "Un rol ajeno accedio a la bitacora desde el cliente.");
             }
+        }
+    }
+
+    private static void probarAuditoriaBitacora() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.abrirBitacoraAuditor();
+            comprobar(fx(() -> e.integridad(0).equals("Sin validar")), "Consultar marco los registros como validados.");
+            RegistroBitacora revisado = new RegistroBitacora(3000000000L, "fecha", null, "actor", "ACCION", "RECURSO", "EXITO",
+                    "Contenido realmente revisado", "anterior", "actual");
+            RegistroBitacora siguiente = new RegistroBitacora(3000000001L, "fecha", null, "actor", "ACCION", "RECURSO", "EXITO",
+                    "Siguiente registro", "actual", "siguiente");
+            e.bitacora.resultados = Arrays.asList(new ResultadoAuditoria(revisado, false, "El contenido no coincide."),
+                    new ResultadoAuditoria(siguiente, true, ""));
+            e.bitacora.esperaAuditoria = new CountDownLatch(1);
+            fx(() -> { e.pulsar("btnValidarBitacora"); e.pulsar("btnValidarBitacora"); e.pulsar("btnActualizarBitacora"); return null; });
+            esperar(() -> e.bitacora.auditorias.get() == 1);
+            comprobar(fx(() -> e.nodo("btnValidarBitacora").isDisabled() && e.nodo("btnActualizarBitacora").isDisabled())
+                    && e.bitacora.consultas.get() == 1, "No se bloquearon solicitudes simultaneas durante la auditoria.");
+            e.bitacora.esperaAuditoria.countDown();
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("Inválidos: 1")));
+            fx(() -> {
+                TableView<?> tabla = (TableView<?>) e.nodo("tvBitacora");
+                comprobar(tabla.getItems().size() == 2 && e.integridad(0).equals("Inválido") && e.integridad(1).equals("Válido"),
+                        "No se mostraron resultados por registro.");
+                tabla.getSelectionModel().select(0);
+                String detalle = ((TextArea) e.nodo("taDetalleEvento")).getText();
+                comprobar(detalle.contains("Contenido realmente revisado") && detalle.contains("Motivo: El contenido no coincide.")
+                        && !detalle.contains("Detalle | completo"), "Se mezclaron resultados con una consulta anterior.");
+                return null;
+            });
+            e.bitacora.estado = 503;
+            fx(() -> { e.pulsar("btnValidarBitacora"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("No se pudo")));
+            comprobar(fx(() -> e.integridad(0).equals("Inválido") && !e.nodo("btnValidarBitacora").isDisabled()),
+                    "El error descarto el ultimo resultado o impidio reintentar.");
+            e.bitacora.estado = 200;
+            fx(() -> { e.pulsar("btnActualizarBitacora"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("Registros consultados")));
+            comprobar(fx(() -> e.integridad(0).equals("Sin validar")
+                    && ((TextArea) e.nodo("taDetalleEvento")).getText().isEmpty()), "Actualizar conservo resultados anteriores.");
+            e.bitacora.resultados = Collections.singletonList(new ResultadoAuditoria(e.bitacora.lista.get(0), true, ""));
+            fx(() -> { e.pulsar("btnValidarBitacora"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("Válidos: 1. Inválidos: 0")));
+            comprobar(fx(() -> e.integridad(0).equals("Válido")), "No se mostro una auditoria integra.");
+            e.bitacora.resultados = Collections.emptyList();
+            fx(() -> { e.pulsar("btnValidarBitacora"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("Revisados: 0")));
+            comprobar(fx(() -> ((TableView<?>) e.nodo("tvBitacora")).getItems().isEmpty()), "La auditoria vacia conservo filas antiguas.");
+        }
+    }
+
+    private static void probarAuditoriaTardiaY401() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.abrirBitacoraAuditor();
+            e.bitacora.esperaAuditoria = new CountDownLatch(1);
+            fx(() -> { e.pulsar("btnValidarBitacora"); return null; });
+            esperar(() -> e.bitacora.auditorias.get() == 1);
+            TableView<?> antigua = fx(() -> (TableView<?>) e.nodo("tvBitacora"));
+            fx(() -> { e.pulsar("btnVolverMenu"); return null; });
+            e.bitacora.esperaAuditoria.countDown();
+            fx(() -> { e.pulsar("btnBitacora"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("Registros consultados")));
+            comprobar(fx(() -> antigua.getItems().isEmpty() && e.integridad(0).equals("Sin validar")),
+                    "La auditoria tardia cambio una pantalla nueva o conservo datos abandonados.");
+            e.bitacora.estado = 401;
+            fx(() -> { e.pulsar("btnValidarBitacora"); return null; });
+            esperar(() -> fx(() -> e.existe("tfUsuario")));
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "Una auditoria con 401 conservo la sesion.");
         }
     }
 
@@ -638,6 +710,9 @@ public final class InterfazSesionTest {
         private volatile CountDownLatch espera = new CountDownLatch(0);
         private volatile int estado = 200;
         private volatile boolean fallar;
+        private final AtomicInteger auditorias = new AtomicInteger();
+        private volatile CountDownLatch esperaAuditoria = new CountDownLatch(0);
+        private volatile List<ResultadoAuditoria> resultados;
         private volatile List<RegistroBitacora> lista = Collections.singletonList(new RegistroBitacora(
                 3000000000L, "fecha alterada", null, "Usuario | á", "CONSULTA", "ORDEN:42", "ERROR",
                 "Detalle | completo\nSegunda línea", "hash alterado", ""));
@@ -649,6 +724,19 @@ public final class InterfazSesionTest {
             consultas.incrementAndGet();
             List<RegistroBitacora> captura = lista;
             if (!espera.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo agotado."); }
+            if (fallar) { throw new IOException("Sin conexion de prueba."); }
+            if (estado != 200) { throw new ErrorBitacoraException(estado, "ERROR_CONTROLADO"); }
+            return captura;
+        }
+
+        @Override
+        public List<ResultadoAuditoria> validar(String token) throws Exception {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("La auditoria bloqueo JavaFX."); }
+            if (token == null) { throw new AssertionError("La auditoria se ejecuto sin token."); }
+            auditorias.incrementAndGet();
+            List<ResultadoAuditoria> captura = resultados == null
+                    ? Collections.singletonList(new ResultadoAuditoria(lista.get(0), true, "")) : resultados;
+            if (!esperaAuditoria.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo agotado."); }
             if (fallar) { throw new IOException("Sin conexion de prueba."); }
             if (estado != 200) { throw new ErrorBitacoraException(estado, "ERROR_CONTROLADO"); }
             return captura;
@@ -769,6 +857,7 @@ public final class InterfazSesionTest {
         private boolean existe(String id) { return nodo(id) != null; }
         private String texto(String id) { return ((Label) nodo(id)).getText(); }
         private void pulsar(String id) { ((Button) nodo(id)).fire(); }
+        private String integridad(int fila) { return ((TableView<?>) nodo("tvBitacora")).getColumns().get(6).getCellData(fila).toString(); }
 
         private void capturarLogin() throws Exception {
             fx(() -> {
@@ -793,6 +882,13 @@ public final class InterfazSesionTest {
             esperar(() -> fx(() -> existe("btnConfirmar")));
             capturarMfa();
             esperar(() -> fx(() -> existe("btnCerrarSesion")));
+        }
+
+        private void abrirBitacoraAuditor() throws Exception {
+            servicio.rol = "AUDITOR";
+            acceder();
+            fx(() -> { pulsar("btnBitacora"); return null; });
+            esperar(() -> fx(() -> existe("tvBitacora") && ((TableView<?>) nodo("tvBitacora")).getItems().size() == 1));
         }
 
         private void abrirRegistro() throws Exception {
@@ -840,6 +936,7 @@ public final class InterfazSesionTest {
             ordenes.esperaResolucion.countDown();
             visor.espera.countDown();
             bitacora.espera.countDown();
+            bitacora.esperaAuditoria.countDown();
             fx(() -> { ventana.close(); aplicacion.stop(); return null; });
             try (Stream<Path> archivos = Files.walk(temporal)) {
                 for (Path archivo : (Iterable<Path>) archivos.sorted(Comparator.reverseOrder())::iterator) { Files.delete(archivo); }

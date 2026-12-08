@@ -62,8 +62,8 @@ Las operaciones `INICIAR_SESION` y `VERIFICAR_MFA` y sus cuerpos se describen en
 arreglos de caracteres. El propietario de cada `Mensaje` debe cerrarlo al terminar
 para sobrescribir sus datos. Las respuestas se mantienen cifradas en transporte.
 
-`bitacora.md` describe `CONSULTAR_BITACORA`, exclusiva del auditor, y el formato
-de sus registros. Se utiliza el mismo canal y el mismo mensaje interno.
+`bitacora.md` describe `CONSULTAR_BITACORA` y `VALIDAR_BITACORA`, exclusivas del
+auditor, y sus respuestas por registro. Utilizan el mismo canal y mensaje interno.
 
 ## Cifrado
 

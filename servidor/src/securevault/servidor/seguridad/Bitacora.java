@@ -9,8 +9,13 @@ import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import securevault.servidor.datos.BitacoraDAO;
 import securevault.servidor.datos.ConexionBD;
+import securevault.servidor.dominio.RegistroBitacora;
+import securevault.servidor.dominio.ResultadoAuditoria;
 
 public final class Bitacora {
 
@@ -63,6 +68,27 @@ public final class Bitacora {
         } catch (IOException | GeneralSecurityException ex) {
             throw new IllegalStateException("No se pudo registrar el evento.", ex);
         }
+    }
+
+    public static List<ResultadoAuditoria> validar(List<RegistroBitacora> registros) {
+        List<ResultadoAuditoria> resultados = new ArrayList<>();
+        String anterior = String.format("%064d", 0);
+        long idAnterior = 0;
+        for (RegistroBitacora r : registros) {
+            if (r.getIdEvento() <= idAnterior) { throw new IllegalArgumentException("Los registros deben estar ordenados por ID."); }
+            String calculado = calcularHash(r.getFechaEvento(), r.getIdUsuario(), r.getUsernameActor(), r.getAccion(),
+                    r.getRecurso(), r.getResultado(), r.getDetalle(), r.getHashAnterior());
+            boolean contenidoValido = calculado.equals(r.getHashActual());
+            boolean enlaceValido = anterior.equals(r.getHashAnterior());
+            String motivo = contenidoValido ? "" : "El contenido o el hash actual no coincide.";
+            if (!enlaceValido) {
+                motivo += (motivo.isEmpty() ? "" : " ") + "El enlace con el registro anterior no coincide.";
+            }
+            resultados.add(new ResultadoAuditoria(r, contenidoValido && enlaceValido, motivo));
+            anterior = r.getHashActual();
+            idAnterior = r.getIdEvento();
+        }
+        return Collections.unmodifiableList(resultados);
     }
 
     @FunctionalInterface
