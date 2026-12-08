@@ -41,6 +41,13 @@ import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 import securevault.cliente.protocolo.DatosSesion;
 import securevault.cliente.protocolo.Mensaje;
+import securevault.cliente.protocolo.DatosOrdenes;
+import securevault.cliente.protocolo.Firmas;
+import securevault.cliente.modelo.pojo.Decision;
+import securevault.cliente.modelo.pojo.Sesion;
+import securevault.cliente.modelo.servicio.ErrorOrdenException;
+import securevault.cliente.seguridad.SecretoTemporal;
+import securevault.servidor.protocolo.DatosResolucion;
 import securevault.cliente.red.ConexionProxy;
 import securevault.servidor.configuracion.Configuracion;
 import securevault.servidor.correo.EnviadorCorreo;
@@ -80,6 +87,7 @@ public final class AutenticacionTest {
             probarFalloCorreo(e);
             probarRegistroOrden(e);
             probarConsultaOrdenes(e);
+            probarResolucionOrdenes(e);
             probarBitacora(e);
             probarFalloBitacora(e);
             probarSesionClienteYCierre(e);
@@ -504,6 +512,150 @@ public final class AutenticacionTest {
         }
     }
 
+    private static void probarResolucionOrdenes(Entorno e) throws Exception {
+        securevault.cliente.configuracion.Configuracion config = securevault.cliente.configuracion.Configuracion.cargar(
+                e.temporal.resolve("cliente.properties.local"));
+        securevault.cliente.modelo.servicio.ServicioSesion acceso = new securevault.cliente.modelo.servicio.ServicioSesion(config);
+        securevault.cliente.modelo.servicio.ServicioOrdenes cliente = new securevault.cliente.modelo.servicio.ServicioOrdenes(config);
+        java.security.PrivateKey operador = securevault.cliente.protocolo.Llaves.cargarPrivada(e.temporal.resolve("usuario.key"));
+        java.security.PrivateKey supervisor = securevault.cliente.protocolo.Llaves.cargarPrivada(e.temporal.resolve("autorizador.key"));
+        String referencia = acceso.iniciar(e.username, new SecretoTemporal(e.contrasena));
+        Sesion solicitante = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo));
+        referencia = acceso.iniciar(e.usernameAutorizador, new SecretoTemporal(e.contrasena));
+        Sesion autorizador = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo));
+        try {
+            int id = cliente.consultar(solicitante.getToken()).get(0).getId();
+            esperarErrorOrden(() -> cliente.solicitarCodigo(solicitante.getToken(), id, Decision.AUTORIZAR), "ROL_NO_AUTORIZADO");
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, id,
+                    Decision.AUTORIZAR, new SecretoTemporal("012345".toCharArray()), supervisor), "CODIGO_NO_DISPONIBLE");
+            char[] codigo = solicitarMfaResolucion(e, cliente, autorizador, id, Decision.AUTORIZAR);
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, id,
+                    Decision.RECHAZAR, new SecretoTemporal(codigo), supervisor), "CODIGO_NO_DISPONIBLE");
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, id,
+                    Decision.AUTORIZAR, new SecretoTemporal(codigo), operador), "FIRMA_AUTORIZADOR_INVALIDA");
+            char[] incorrecto = codigo.clone();
+            incorrecto[0] = incorrecto[0] == '0' ? '1' : '0';
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, id,
+                    Decision.AUTORIZAR, new SecretoTemporal(incorrecto), supervisor), "CODIGO_INCORRECTO");
+            Arrays.fill(incorrecto, '\0');
+            comprobar(cliente.resolver(autorizador.getToken(), e.usernameAutorizador, id, Decision.AUTORIZAR,
+                    new SecretoTemporal(codigo), supervisor).equals("AUTORIZADA"), "No se autorizo por el canal real.");
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, id,
+                    Decision.AUTORIZAR, new SecretoTemporal(codigo), supervisor), "ORDEN_YA_RESUELTA");
+            Arrays.fill(codigo, '\0');
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                    "SELECT o.estado, o.id_autorizador, o.fecha_resolucion, o.firma_autorizador, cv.usado "
+                    + "FROM ordenes o JOIN codigos_verificacion cv ON cv.id_orden=o.id_orden WHERE o.id_orden=?")) {
+                q.setInt(1, id);
+                try (ResultSet r = q.executeQuery()) {
+                    comprobar(r.next() && r.getString(1).equals("AUTORIZADA") && r.getInt(2) == e.idAutorizador
+                            && r.getBoolean(5), "No se guardaron resolucion y consumo de MFA juntos.");
+                    java.security.PublicKey publica = securevault.servidor.protocolo.Llaves.publicaDesdeBase64(
+                            e.configuracion.getLlavePublicaUsuario(e.usernameAutorizador));
+                    comprobar(Firmas.verificar(Firmas.cadenaResolucion(id, e.usernameAutorizador, "AUTORIZAR", r.getLong(3)),
+                            r.getString(4), publica), "La firma persistida no prueba la resolucion.");
+                }
+            }
+            comprobar(cliente.consultar(autorizador.getToken()).isEmpty(), "La orden autorizada sigue pendiente.");
+            comprobar(cliente.obtenerDetalle(solicitante.getToken(), id).getResumen().getEstado().equals("AUTORIZADA"),
+                    "El solicitante no recibe el estado actualizado.");
+
+            securevault.cliente.modelo.pojo.OrdenRegistro nueva = new securevault.cliente.modelo.pojo.OrdenRegistro(
+                    "27.50", "Proveedor", "Compra", java.util.Collections.singletonList(
+                            new securevault.cliente.modelo.pojo.DocumentoAdjunto("respaldo.pdf", "%PDF-1.4".getBytes(StandardCharsets.US_ASCII))));
+            int alterada = cliente.registrar(solicitante.getToken(), e.username, nueva, operador);
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("UPDATE ordenes SET firma_solicitante='AAAA' WHERE id_orden=?")) {
+                q.setInt(1, alterada); q.executeUpdate();
+            }
+            esperarErrorOrden(() -> cliente.solicitarCodigo(autorizador.getToken(), alterada, Decision.AUTORIZAR), "FIRMA_SOLICITANTE_INVALIDA");
+            char[] rechazo = solicitarMfaResolucion(e, cliente, autorizador, alterada, Decision.RECHAZAR);
+            comprobar(cliente.resolver(autorizador.getToken(), e.usernameAutorizador, alterada, Decision.RECHAZAR,
+                    new SecretoTemporal(rechazo), supervisor).equals("RECHAZADA"), "La firma del solicitante invalida impidio rechazar.");
+            Arrays.fill(rechazo, '\0');
+
+            int pendiente = cliente.registrar(solicitante.getToken(), e.username, nueva, operador);
+            char[] vencido = solicitarMfaResolucion(e, cliente, autorizador, pendiente, Decision.AUTORIZAR);
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("UPDATE ordenes SET descripcion='Compra alterada' WHERE id_orden=?")) {
+                q.setInt(1, pendiente); q.executeUpdate();
+            }
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, pendiente,
+                    Decision.AUTORIZAR, new SecretoTemporal(vencido), supervisor), "FIRMA_SOLICITANTE_INVALIDA");
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("UPDATE ordenes SET descripcion='Compra' WHERE id_orden=?")) {
+                q.setInt(1, pendiente); q.executeUpdate();
+            }
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                    "UPDATE codigos_verificacion SET fecha_expiracion=? WHERE id_orden=? AND proposito='RESOLUCION'")) {
+                q.setLong(1, System.currentTimeMillis() - 1000); q.setInt(2, pendiente); q.executeUpdate();
+            }
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, pendiente,
+                    Decision.AUTORIZAR, new SecretoTemporal(vencido), supervisor), "CODIGO_EXPIRADO");
+            Arrays.fill(vencido, '\0');
+            char[] agotado = solicitarMfaResolucion(e, cliente, autorizador, pendiente, Decision.AUTORIZAR);
+            char[] malo = agotado.clone(); malo[0] = malo[0] == '0' ? '1' : '0';
+            for (int i = 0; i < 3; i++) {
+                esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, pendiente,
+                        Decision.AUTORIZAR, new SecretoTemporal(malo), supervisor), i == 2 ? "INTENTOS_AGOTADOS" : "CODIGO_INCORRECTO");
+            }
+            esperarErrorOrden(() -> cliente.resolver(autorizador.getToken(), e.usernameAutorizador, pendiente,
+                    Decision.AUTORIZAR, new SecretoTemporal(agotado), supervisor), "INTENTOS_AGOTADOS");
+            Arrays.fill(agotado, '\0'); Arrays.fill(malo, '\0');
+
+            char[] simultaneo = solicitarMfaResolucion(e, cliente, autorizador, pendiente, Decision.AUTORIZAR);
+            long fecha = System.currentTimeMillis();
+            String firma = Firmas.firmar(Firmas.cadenaResolucion(pendiente, e.usernameAutorizador, "AUTORIZAR", fecha), supervisor);
+            byte[] cuerpo = DatosOrdenes.codificarResolucion(autorizador.getToken(), pendiente, Decision.AUTORIZAR, fecha, simultaneo, firma);
+            ExecutorService hilos = Executors.newFixedThreadPool(2);
+            ServicioOrdenes servicio = new ServicioOrdenes(e.configuracion, ConexionBD.obtenerInstancia(e.configuracion), e.correo);
+            ServicioSesion.SesionActiva sesion = e.servicio.validarAcceso(autorizador.getToken());
+            try {
+                java.util.concurrent.Callable<ServicioOrdenes.Resultado> operacion = () -> {
+                    try (DatosResolucion datos = DatosResolucion.leer(cuerpo)) { return servicio.resolverOrden(sesion, datos); }
+                };
+                Future<ServicioOrdenes.Resultado> a = hilos.submit(operacion);
+                Future<ServicioOrdenes.Resultado> b = hilos.submit(operacion);
+                ServicioOrdenes.Resultado ra = a.get(); ServicioOrdenes.Resultado rb = b.get();
+                comprobar((ra.estado == 200 && rb.texto().equals("ORDEN_YA_RESUELTA"))
+                        || (rb.estado == 200 && ra.texto().equals("ORDEN_YA_RESUELTA")), "Dos resoluciones concurrentes tuvieron exito.");
+            } finally { hilos.shutdownNow(); Arrays.fill(cuerpo, (byte) 0); Arrays.fill(simultaneo, '\0'); }
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                    "SELECT COUNT(*) FROM bitacora_seguridad WHERE recurso=? AND accion='RESOLUCION_ORDEN' AND resultado='EXITO'")) {
+                q.setString(1, "ORDEN:" + pendiente);
+                try (ResultSet r = q.executeQuery()) { r.next(); comprobar(r.getInt(1) == 1, "La bitacora duplico la resolucion."); }
+            }
+            int propia = cliente.registrar(solicitante.getToken(), e.username, nueva, operador);
+            cambiarRol(e, 2);
+            String desafioPropio = acceso.iniciar(e.username, new SecretoTemporal(e.contrasena));
+            try (Sesion propioAutorizador = acceso.verificar(desafioPropio, new SecretoTemporal(e.correo.codigo))) {
+                esperarErrorOrden(() -> cliente.solicitarCodigo(propioAutorizador.getToken(), propia, Decision.AUTORIZAR), "AUTOAUTORIZACION_PROHIBIDA");
+                esperarErrorOrden(() -> cliente.resolver(propioAutorizador.getToken(), e.username, propia,
+                        Decision.RECHAZAR, new SecretoTemporal("012345".toCharArray()), operador), "AUTOAUTORIZACION_PROHIBIDA");
+                acceso.cerrar(propioAutorizador.getToken());
+            } finally { cambiarRol(e, 1); }
+        } finally {
+            acceso.cerrar(solicitante.getToken()); acceso.cerrar(autorizador.getToken());
+            solicitante.close(); autorizador.close();
+        }
+    }
+
+    private static char[] solicitarMfaResolucion(Entorno e, securevault.cliente.modelo.servicio.ServicioOrdenes cliente,
+            Sesion sesion, int id, Decision decision) throws Exception {
+        try (SmtpTLS smtp = new SmtpTLS(e)) {
+            cliente.solicitarCodigo(sesion.getToken(), id, decision);
+            java.util.regex.Matcher captura = java.util.regex.Pattern.compile("Tu codigo de verificacion es: ([0-9]{6})")
+                    .matcher(smtp.cuerpo.get());
+            comprobar(captura.find(), "El correo real de resolucion no contiene seis digitos.");
+            return captura.group(1).toCharArray();
+        }
+    }
+
+    private static void esperarErrorOrden(Accion operacion, String codigo) throws Exception {
+        try { operacion.ejecutar(); throw new AssertionError("No se rechazo: " + codigo); }
+        catch (ErrorOrdenException ex) {
+            comprobar(ex.getCodigo().equals(codigo), "Se esperaba " + codigo + " y se recibio " + ex.getCodigo());
+            if (codigo.equals("CODIGO_NO_DISPONIBLE")) { comprobar(ex.getEstado() == 410, "La ausencia de MFA invalido la sesion."); }
+        }
+    }
+
     private static void cambiarRol(Entorno e, int rol) throws Exception {
         try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("UPDATE usuarios SET id_rol=? WHERE id_usuario=?")) {
             q.setInt(1, rol); q.setInt(2, e.idUsuario); q.executeUpdate();
@@ -642,6 +794,8 @@ public final class AutenticacionTest {
         private final char[] contrasena = new char[] {'P','r','u','e','b','a','_','4','2','!'};
         private final byte[] secretoJwt = new byte[32];
         private final int idUsuario;
+        private final String usernameAutorizador = username + "_aut";
+        private final int idAutorizador;
         private final Configuracion configuracion;
         private final CorreoControlado correo;
         private final ServicioSesion servicio;
@@ -673,6 +827,13 @@ public final class AutenticacionTest {
                     q.executeUpdate();
                     try (ResultSet r = q.getGeneratedKeys()) { r.next(); idUsuario = r.getInt(1); }
                 } finally { Arrays.fill(sal, (byte) 0); Arrays.fill(hash, (byte) 0); }
+                try (PreparedStatement q = c.prepareStatement("INSERT INTO usuarios (nombre, apellido_paterno, username, "
+                        + "password_hash, password_salt, correo, id_rol) SELECT 'Prueba', 'Supervisor', ?, password_hash, "
+                        + "password_salt, ?, 2 FROM usuarios WHERE id_usuario=?", Statement.RETURN_GENERATED_KEYS)) {
+                    q.setString(1, usernameAutorizador); q.setString(2, usernameAutorizador + "@example.invalid");
+                    q.setInt(3, idUsuario); q.executeUpdate();
+                    try (ResultSet r = q.getGeneratedKeys()) { r.next(); idAutorizador = r.getInt(1); }
+                }
             }
             KeyPairGenerator generador = KeyPairGenerator.getInstance("RSA");
             generador.initialize(2048);
@@ -681,6 +842,8 @@ public final class AutenticacionTest {
             Files.write(temporal.resolve("publica.key"), par.getPublic().getEncoded());
             KeyPair usuarioLlaves = generador.generateKeyPair();
             Files.write(temporal.resolve("usuario.key"), usuarioLlaves.getPrivate().getEncoded());
+            KeyPair autorizadorLlaves = generador.generateKeyPair();
+            Files.write(temporal.resolve("autorizador.key"), autorizadorLlaves.getPrivate().getEncoded());
             new java.security.SecureRandom().nextBytes(secretoJwt);
             byte[] psk = new byte[32];
             new java.security.SecureRandom().nextBytes(psk);
@@ -702,7 +865,8 @@ public final class AutenticacionTest {
                     + "\nbd.url=" + url + "\nbd.usuario=" + propiedades.getProperty("bd.usuario")
                     + "\ntoken.minutos=4\ncodigo.minutos=5\ncodigo.intentos=3\nsmtp.host=127.0.0.1\nsmtp.puerto="
                     + smtp + "\nsmtp.seguridad=SSL\nllave.privada.servidor.ruta=privada.key\n"
-                    + "llave.publica." + username + "=" + Base64.getEncoder().encodeToString(usuarioLlaves.getPublic().getEncoded()) + "\n";
+                    + "llave.publica." + username + "=" + Base64.getEncoder().encodeToString(usuarioLlaves.getPublic().getEncoded()) + "\n"
+                    + "llave.publica." + usernameAutorizador + "=" + Base64.getEncoder().encodeToString(autorizadorLlaves.getPublic().getEncoded()) + "\n";
             Path archivoServidor = temporal.resolve("servidor.properties.local");
             Files.write(archivoServidor, config.getBytes(StandardCharsets.UTF_8));
             configuracion = Configuracion.cargar(archivoServidor);
@@ -784,19 +948,20 @@ public final class AutenticacionTest {
             Arrays.fill(correo.codigo, '\0');
             try (Connection c = admin(); Statement q = c.createStatement()) {
                 q.executeUpdate("DELETE FROM bitacora_seguridad");
+                try (PreparedStatement borrarCodigos = c.prepareStatement("DELETE FROM codigos_verificacion WHERE id_usuario IN (?,?)")) {
+                    borrarCodigos.setInt(1, idUsuario); borrarCodigos.setInt(2, idAutorizador); borrarCodigos.executeUpdate();
+                }
                 try (PreparedStatement borrarDocs = c.prepareStatement(
                         "DELETE d FROM documentos d JOIN ordenes o ON d.id_orden = o.id_orden WHERE o.id_solicitante = ?");
                      PreparedStatement borrarOrdenes = c.prepareStatement("DELETE FROM ordenes WHERE id_solicitante = ?")) {
                     borrarDocs.setInt(1, idUsuario); borrarDocs.executeUpdate();
                     borrarOrdenes.setInt(1, idUsuario); borrarOrdenes.executeUpdate();
                 }
-                try (PreparedStatement borrar = c.prepareStatement("DELETE FROM tokens_revocados WHERE id_usuario = ?")) {
-                    borrar.setInt(1, idUsuario); borrar.executeUpdate();
+                try (PreparedStatement borrar = c.prepareStatement("DELETE FROM tokens_revocados WHERE id_usuario IN (?,?)")) {
+                    borrar.setInt(1, idUsuario); borrar.setInt(2, idAutorizador); borrar.executeUpdate();
                 }
-                try (PreparedStatement borrarCodigos = c.prepareStatement("DELETE FROM codigos_verificacion WHERE id_usuario = ?");
-                     PreparedStatement borrarUsuario = c.prepareStatement("DELETE FROM usuarios WHERE id_usuario = ?")) {
-                    borrarCodigos.setInt(1, idUsuario); borrarCodigos.executeUpdate();
-                    borrarUsuario.setInt(1, idUsuario); borrarUsuario.executeUpdate();
+                try (PreparedStatement borrarUsuario = c.prepareStatement("DELETE FROM usuarios WHERE id_usuario IN (?,?)")) {
+                    borrarUsuario.setInt(1, idUsuario); borrarUsuario.setInt(2, idAutorizador); borrarUsuario.executeUpdate();
                 }
             }
             try (Stream<Path> archivos = Files.walk(temporal)) {

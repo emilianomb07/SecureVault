@@ -11,6 +11,8 @@ import securevault.cliente.modelo.pojo.OrdenResumen;
 import securevault.cliente.modelo.pojo.OrdenDetalle;
 import securevault.cliente.modelo.pojo.DocumentoResumen;
 import securevault.cliente.modelo.pojo.DocumentoDescargado;
+import securevault.cliente.modelo.pojo.Decision;
+import securevault.cliente.seguridad.SecretoTemporal;
 import securevault.cliente.protocolo.DatosOrdenes;
 import securevault.cliente.protocolo.Firmas;
 import securevault.cliente.protocolo.Mensaje;
@@ -77,10 +79,46 @@ public class ServicioOrdenes {
         }
     }
 
-    private Mensaje enviar(String operacion, byte[] contenido) throws Exception {
+    public void solicitarCodigo(String token, int id, Decision decision) throws Exception {
+        try (Mensaje respuesta = enviar("SOLICITAR_CODIGO_RESOLUCION",
+                DatosOrdenes.codificarSolicitudResolucion(token, id, decision), 202)) {
+            byte[] contenido = respuesta.getDatos();
+            try {
+                if (!"CODIGO_ENVIADO".equals(new String(contenido, StandardCharsets.UTF_8))) {
+                    throw new IOException("No se pudo confirmar el envío del código.");
+                }
+            } finally { Arrays.fill(contenido, (byte) 0); }
+        }
+    }
+
+    public String resolver(String token, String usuario, int id, Decision decision,
+            SecretoTemporal codigo, PrivateKey privada) throws Exception {
+        try (SecretoTemporal secreto = codigo) {
+            return secreto.usarConResultado(captura -> {
+                long fecha = System.currentTimeMillis();
+                byte[] cadena = Firmas.cadenaResolucion(id, usuario, decision.name(), fecha);
+                String firma;
+                try { firma = Firmas.firmar(cadena, privada); }
+                finally { Arrays.fill(cadena, (byte) 0); }
+                try (Mensaje respuesta = enviar("RESOLVER_ORDEN",
+                        DatosOrdenes.codificarResolucion(token, id, decision, fecha, captura, firma))) {
+                    byte[] contenido = respuesta.getDatos();
+                    try {
+                        String estado = new String(contenido, StandardCharsets.UTF_8);
+                        if (!decision.getEstadoResultante().equals(estado)) { throw new IOException("Confirmación de resolución inválida."); }
+                        return estado;
+                    } finally { Arrays.fill(contenido, (byte) 0); }
+                }
+            });
+        }
+    }
+
+    private Mensaje enviar(String operacion, byte[] contenido) throws Exception { return enviar(operacion, contenido, 200); }
+
+    private Mensaje enviar(String operacion, byte[] contenido, int estadoEsperado) throws Exception {
         try (Mensaje solicitud = Mensaje.solicitud(operacion, contenido)) {
             Mensaje respuesta = conexion().enviar(solicitud);
-            if (respuesta.getEstado() != 200) {
+            if (respuesta.getEstado() != estadoEsperado) {
                 try (Mensaje error = respuesta) {
                     byte[] datos = error.getDatos();
                     try { throw new ErrorOrdenException(error.getEstado(), new String(datos, StandardCharsets.UTF_8)); }

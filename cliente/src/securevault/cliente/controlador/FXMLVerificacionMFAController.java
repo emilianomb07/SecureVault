@@ -1,6 +1,7 @@
 package securevault.cliente.controlador;
 
 import java.io.IOException;
+import java.util.function.Consumer;
 import javafx.beans.value.ChangeListener;
 import javafx.event.EventHandler;
 import javafx.fxml.FXML;
@@ -14,6 +15,7 @@ import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import securevault.cliente.SecureVaultCliente;
+import securevault.cliente.seguridad.SecretoTemporal;
 
 public class FXMLVerificacionMFAController {
 
@@ -27,7 +29,11 @@ public class FXMLVerificacionMFAController {
     private VBox teclado;
     @FXML
     private Button btnConfirmar;
-    private SecureVaultCliente aplicacion;
+    @FXML private Button btnCancelar;
+    @FXML private Label lbTituloCodigo;
+    private Consumer<SecretoTemporal> alConfirmar;
+    private Runnable alCancelar;
+    private boolean permiteCancelarEnCurso = true;
     private boolean enCurso;
 
     private final EventHandler<WindowEvent> alOcultar = evento -> limpiarCodigo();
@@ -66,7 +72,7 @@ public class FXMLVerificacionMFAController {
             lbEstado.setText("Introduce el código con el teclado virtual.");
             return;
         }
-        if (aplicacion == null) {
+        if (alConfirmar == null) {
             limpiarCodigo();
             lbEstado.setText("El servicio de verificación aún no está disponible. Intenta más tarde.");
             return;
@@ -78,23 +84,35 @@ public class FXMLVerificacionMFAController {
         enCurso = true;
         teclado.setDisable(true);
         btnConfirmar.setDisable(true);
+        btnCancelar.setDisable(!permiteCancelarEnCurso);
         lbEstado.setText("Verificando código...");
-        aplicacion.verificar(tecladoController.extraerSecreto());
+        alConfirmar.accept(tecladoController.extraerSecreto());
     }
 
-    public void configurar(SecureVaultCliente aplicacion) { this.aplicacion = aplicacion; }
+    public void configurar(SecureVaultCliente aplicacion) {
+        configurar(aplicacion::verificar, aplicacion::cancelarMfa, "Verificar código", true);
+    }
+
+    public void configurar(Consumer<SecretoTemporal> confirmar, Runnable cancelar, String titulo, boolean permiteCancelarEnCurso) {
+        this.alConfirmar = confirmar;
+        this.alCancelar = cancelar;
+        this.permiteCancelarEnCurso = permiteCancelarEnCurso;
+        lbTituloCodigo.setText(titulo);
+    }
 
     public void mostrarEstado(String mensaje) {
         enCurso = false;
         teclado.setDisable(false);
         btnConfirmar.setDisable(false);
+        btnCancelar.setDisable(false);
         lbEstado.setText(mensaje);
     }
 
     @FXML
     private void cancelar() {
+        if (enCurso && !permiteCancelarEnCurso) { return; }
         limpiarCodigo();
-        if (aplicacion != null) { aplicacion.cancelarMfa(); return; }
+        if (alCancelar != null) { alCancelar.run(); return; }
         Scene escena = vbVerificacion.getScene();
         if (escena == null) {
             return;

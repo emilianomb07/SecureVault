@@ -14,6 +14,7 @@ import securevault.cliente.modelo.pojo.OrdenResumen;
 import securevault.cliente.modelo.pojo.OrdenDetalle;
 import securevault.cliente.modelo.pojo.DocumentoResumen;
 import securevault.cliente.modelo.pojo.DocumentoDescargado;
+import securevault.cliente.modelo.pojo.Decision;
 
 public final class DatosOrdenes {
 
@@ -61,6 +62,43 @@ public final class DatosOrdenes {
             return (new String(consulta, StandardCharsets.US_ASCII) + "|" + base64(Integer.toString(id)))
                     .getBytes(StandardCharsets.UTF_8);
         } finally { Arrays.fill(consulta, (byte) 0); }
+    }
+
+    public static byte[] codificarSolicitudResolucion(String token, int id, Decision decision) {
+        if (decision == null) { throw new IllegalArgumentException("Selecciona una decisión."); }
+        byte[] identificador = codificarIdentificador(token, id);
+        try {
+            return (new String(identificador, StandardCharsets.US_ASCII) + "|" + base64(decision.name()))
+                    .getBytes(StandardCharsets.UTF_8);
+        } finally { Arrays.fill(identificador, (byte) 0); }
+    }
+
+    public static byte[] codificarResolucion(String token, int id, Decision decision, long fecha, char[] codigo, String firma) {
+        if (fecha <= 0 || codigo == null || codigo.length != 6 || firma == null || firma.isEmpty()) {
+            throw new IllegalArgumentException("Datos de resolución inválidos.");
+        }
+        byte[] solicitud = codificarSolicitudResolucion(token, id, decision);
+        byte[] bytes = new byte[6];
+        byte[] codificado = null;
+        try {
+            for (int i = 0; i < bytes.length; i++) {
+                if (codigo[i] < '0' || codigo[i] > '9') { throw new IllegalArgumentException("El código debe contener seis dígitos."); }
+                bytes[i] = (byte) codigo[i];
+            }
+            codificado = Base64.getEncoder().encode(bytes);
+            byte[] encabezado = (new String(solicitud, StandardCharsets.US_ASCII) + "|" + base64(Long.toString(fecha)) + "|")
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] finalFirma = ("|" + base64(firma)).getBytes(StandardCharsets.UTF_8);
+            byte[] salida = new byte[encabezado.length + codificado.length + finalFirma.length];
+            System.arraycopy(encabezado, 0, salida, 0, encabezado.length);
+            System.arraycopy(codificado, 0, salida, encabezado.length, codificado.length);
+            System.arraycopy(finalFirma, 0, salida, encabezado.length + codificado.length, finalFirma.length);
+            return salida;
+        } finally {
+            Arrays.fill(solicitud, (byte) 0);
+            Arrays.fill(bytes, (byte) 0);
+            if (codificado != null) { Arrays.fill(codificado, (byte) 0); }
+        }
     }
 
     public static List<OrdenResumen> leerLista(byte[] contenido) throws IOException {

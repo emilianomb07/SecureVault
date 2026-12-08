@@ -12,6 +12,7 @@ import securevault.servidor.correo.EnviadorCorreo;
 import securevault.servidor.datos.ConexionBD;
 import securevault.servidor.protocolo.DatosSesion;
 import securevault.servidor.protocolo.Mensaje;
+import securevault.servidor.protocolo.DatosResolucion;
 
 public final class Despachador {
 
@@ -88,12 +89,12 @@ public final class Despachador {
                 Arrays.fill(contenido, (byte) 0);
             }
         }
+        if ("RESOLVER_ORDEN".equals(op)) { return atenderResolucion(solicitud); }
         if ("REGISTRAR_ORDEN".equals(op)
                 || "CONSULTAR_ORDENES".equals(op)
                 || "OBTENER_DETALLE".equals(op)
                 || "OBTENER_DOCUMENTO".equals(op)
-                || "SOLICITAR_CODIGO_RESOLUCION".equals(op)
-                || "RESOLVER_ORDEN".equals(op)) {
+                || "SOLICITAR_CODIGO_RESOLUCION".equals(op)) {
             return atenderOrden(solicitud, op);
         }
         return solicitud.responder(404, new byte[0]);
@@ -145,7 +146,23 @@ public final class Despachador {
         if ("SOLICITAR_CODIGO_RESOLUCION".equals(op)) {
             return ordenes().solicitarCodigoResolucion(sesion, campos);
         }
-        return ordenes().resolverOrden(sesion, campos);
+        throw new IllegalArgumentException("Operacion no admitida.");
+    }
+
+    private Mensaje atenderResolucion(Mensaje solicitud) {
+        byte[] contenido = solicitud.getDatos();
+        try (DatosResolucion datos = DatosResolucion.leer(contenido)) {
+            Autorizacion auth = autorizar(datos.getToken(), "AUTORIZADOR");
+            if (!auth.esValida()) {
+                return solicitud.responder(auth.estadoError, auth.codigoError.getBytes(StandardCharsets.UTF_8));
+            }
+            ServicioOrdenes.Resultado resultado = ordenes().resolverOrden(auth.sesion, datos);
+            return solicitud.responder(resultado.estado, resultado.datos);
+        } catch (IOException | IllegalArgumentException ex) {
+            return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+        } catch (SQLException | IllegalStateException ex) {
+            return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
+        } finally { Arrays.fill(contenido, (byte) 0); }
     }
 
     private static String[] rolesParaOrden(String op) {

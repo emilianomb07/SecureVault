@@ -96,7 +96,7 @@ public final class OrdenDAO {
     private OrdenRegistro buscar(Connection conexion, int idOrden, boolean bloquear) throws SQLException {
         String sql = "SELECT " + COLUMNAS_ORDEN
                 + "FROM ordenes o JOIN usuarios u ON o.id_solicitante = u.id_usuario "
-                + "WHERE o.id_orden = ?" + (bloquear ? " FOR UPDATE" : "");
+                + "WHERE o.id_orden = ?" + (bloquear ? " FOR UPDATE OF o" : "");
         try (PreparedStatement consulta = conexion.prepareStatement(sql)) {
             consulta.setInt(1, idOrden);
             try (ResultSet r = consulta.executeQuery()) {

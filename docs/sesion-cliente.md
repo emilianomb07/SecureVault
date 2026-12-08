@@ -3,7 +3,7 @@
 El cliente integra login, MFA, menu por rol, carga local de llaves y cierre con
 revocacion. El registro de ordenes del operador se describe en `registro-orden.md`.
 La consulta y apertura de respaldos se describen en `consulta-ordenes.md`.
-Resolucion y auditoria se incorporaran en los siguientes incrementos.
+La resolucion se describe en `resolucion-orden.md`. La auditoria queda pendiente.
 
 ## Recorrido
 
@@ -23,7 +23,8 @@ Resolucion y auditoria se incorporaran en los siguientes incrementos.
    requerir llaves de firma. Las demas opciones de negocio se incorporaran con sus CU.
 
 La red y la carga de archivos se ejecutan fuera del hilo JavaFX. Los botones de
-envio se deshabilitan durante la solicitud; cancelar MFA sigue disponible.
+envio se deshabilitan durante la solicitud; cancelar MFA de login sigue disponible.
+En MFA de resolucion, cancelar se bloquea mientras se envia la decision firmada.
 Las respuestas de pantallas descartadas no navegan ni cambian la sesion actual.
 Si llega un acceso despues de cancelar o cerrar, se descarta localmente y se
 intenta revocar en segundo plano. Las tareas en cola descartan secretos pendientes

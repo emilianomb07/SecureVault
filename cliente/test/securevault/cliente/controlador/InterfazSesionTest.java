@@ -24,6 +24,7 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TableView;
 import securevault.cliente.modelo.pojo.OrdenRegistro;
+import securevault.cliente.modelo.pojo.Decision;
 import securevault.cliente.modelo.pojo.OrdenResumen;
 import securevault.cliente.modelo.pojo.OrdenDetalle;
 import securevault.cliente.modelo.pojo.DocumentoResumen;
@@ -67,6 +68,9 @@ public final class InterfazSesionTest {
             probarRegistroConSesionInvalida();
             probarConsultaDetalleYDocumento();
             probarConsultaTardiaY401();
+            probarResolucionConMfa();
+            probarErroresResolucion();
+            probarResolucionSinConfirmacion();
             System.out.println("Pruebas de interfaz de sesion superadas: " + pruebas + ".");
         } finally { Platform.exit(); }
     }
@@ -262,6 +266,14 @@ public final class InterfazSesionTest {
         private volatile CountDownLatch esperaConsulta = new CountDownLatch(0);
         private volatile boolean falloConsulta;
         private volatile int estadoConsulta = 200;
+        private final AtomicInteger codigos = new AtomicInteger();
+        private final AtomicInteger resoluciones = new AtomicInteger();
+        private volatile CountDownLatch esperaResolucion = new CountDownLatch(0);
+        private volatile int estadoResolucion = 200;
+        private volatile String errorResolucion = "CODIGO_INCORRECTO";
+        private volatile boolean falloResolucion;
+        private volatile Decision decisionEnviada;
+        private volatile char[] capturaCodigo;
         private volatile List<OrdenResumen> lista = Collections.singletonList(
                 new OrdenResumen(42, "operador01", "12.50", "Empresa | Norte", "PENDIENTE", 1800000000000L));
 
@@ -298,6 +310,34 @@ public final class InterfazSesionTest {
             if (Platform.isFxApplicationThread()) { throw new AssertionError("La descarga bloqueo JavaFX."); }
             descargas.incrementAndGet();
             return new DocumentoDescargado(documento, "%PDF-1.4".getBytes(StandardCharsets.US_ASCII));
+        }
+
+        @Override
+        public void solicitarCodigo(String token, int id, Decision decision) throws Exception {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("La solicitud de codigo bloqueo JavaFX."); }
+            codigos.incrementAndGet();
+            decisionEnviada = decision;
+            if (estadoResolucion != 200 && "FIRMA_SOLICITANTE_INVALIDA".equals(errorResolucion)) {
+                throw new ErrorOrdenException(estadoResolucion, errorResolucion);
+            }
+        }
+
+        @Override
+        public String resolver(String token, String usuario, int id, Decision decision,
+                SecretoTemporal codigo, PrivateKey privada) throws Exception {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("La resolucion bloqueo JavaFX."); }
+            if (id != 42 || decision != decisionEnviada || privada == null || token == null) {
+                throw new AssertionError("Se altero el contexto de la resolucion.");
+            }
+            resoluciones.incrementAndGet();
+            return codigo.usarConResultado(datos -> {
+                capturaCodigo = datos;
+                if (!esperaResolucion.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo agotado."); }
+                if (falloResolucion) { throw new IOException("Confirmacion no disponible."); }
+                if (estadoResolucion != 200) { throw new ErrorOrdenException(estadoResolucion, errorResolucion); }
+                lista = Collections.emptyList();
+                return decision.getEstadoResultante();
+            });
         }
     }
 
@@ -379,6 +419,128 @@ public final class InterfazSesionTest {
             fx(() -> { e.pulsar("btnActualizar"); return null; });
             esperar(() -> fx(() -> e.existe("tfUsuario")));
             comprobar(e.servicio.ultimaSesion.getToken() == null, "La consulta con 401 conservo la sesion.");
+        }
+    }
+
+    private static void probarResolucionConMfa() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.abrirDetalleAutorizador();
+            fx(() -> {
+                e.pulsar("btnAutorizar");
+                comprobar(e.nodo("vbConfirmacionResolucion").isVisible()
+                        && e.texto("lbConfirmacionResolucion").contains("42"), "No se confirmo la orden seleccionada.");
+                e.pulsar("btnSeguirRevisando");
+                comprobar(!e.nodo("vbConfirmacionResolucion").isVisible(), "No se permitio seguir revisando.");
+                e.pulsar("btnAutorizar"); e.pulsar("btnSolicitarCodigo"); e.pulsar("btnSolicitarCodigo");
+                return null;
+            });
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            comprobar(e.ordenes.codigos.get() == 1 && e.ordenes.resoluciones.get() == 0,
+                    "Se resolvio sin MFA o se pidio codigo duplicado.");
+            comprobar(fx(() -> e.texto("lbTituloCodigo").contains("Autorizar orden 42")), "MFA perdio el contexto.");
+            e.ordenes.estadoResolucion = 422;
+            e.capturarMfa();
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("incorrecto")));
+            comprobarBorrado(e.ordenes.capturaCodigo);
+            comprobar(fx(() -> !e.nodo("btnConfirmar").isDisabled() && e.texto("lbCaptura").isEmpty()),
+                    "El codigo incorrecto no permitio recapturar.");
+            e.ordenes.estadoResolucion = 200;
+            e.ordenes.esperaResolucion = new CountDownLatch(1);
+            e.capturarMfa();
+            esperar(() -> e.ordenes.resoluciones.get() == 2);
+            fx(() -> {
+                comprobar(e.nodo("btnCancelar").isDisabled(), "Se permitio cancelar durante una resolucion enviada.");
+                e.pulsar("btnConfirmar"); e.pulsar("btnCancelar"); return null;
+            });
+            comprobar(e.ordenes.resoluciones.get() == 2, "Se duplico la resolucion.");
+            e.ordenes.esperaResolucion.countDown();
+            esperar(() -> fx(() -> e.existe("tvOrdenes") && e.texto("lbEstado").contains("AUTORIZADA")));
+            comprobar(fx(() -> ((TableView<?>) e.nodo("tvOrdenes")).getItems().isEmpty()), "No se actualizo la lista pendiente.");
+            comprobarBorrado(e.ordenes.capturaCodigo);
+        }
+    }
+
+    private static void probarErroresResolucion() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.abrirDetalleAutorizador();
+            fx(() -> { e.pulsar("btnRechazar"); e.pulsar("btnSolicitarCodigo"); return null; });
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            fx(() -> { e.pulsar("btnCancelar"); return null; });
+            comprobar(fx(() -> e.existe("tvRespaldos")) && e.ordenes.resoluciones.get() == 0,
+                    "Cancelar resolvio la orden o perdio su detalle.");
+            fx(() -> { e.pulsar("btnRechazar"); e.pulsar("btnSolicitarCodigo"); return null; });
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            e.ordenes.estadoResolucion = 410;
+            e.ordenes.errorResolucion = "CODIGO_EXPIRADO";
+            e.capturarMfa();
+            esperar(() -> fx(() -> e.existe("tvRespaldos") && e.texto("lbEstado").contains("expiró")));
+            comprobar(e.servicio.ultimaSesion.getToken() != null, "El codigo vencido cerro la sesion.");
+            for (int estado : new int[] {423, 409}) {
+                e.ordenes.estadoResolucion = estado;
+                e.ordenes.errorResolucion = estado == 423 ? "INTENTOS_AGOTADOS" : "CODIGO_UTILIZADO";
+                fx(() -> { e.pulsar("btnRechazar"); e.pulsar("btnSolicitarCodigo"); return null; });
+                esperar(() -> fx(() -> e.existe("btnConfirmar")));
+                e.capturarMfa();
+                esperar(() -> fx(() -> e.existe("tvRespaldos")));
+                comprobar(e.servicio.ultimaSesion.getToken() != null && fx(() -> e.texto("lbEstado").contains("código")),
+                        "El codigo inutilizable no regreso al detalle con sesion vigente.");
+            }
+            e.ordenes.estadoResolucion = 400;
+            e.ordenes.errorResolucion = "FIRMA_SOLICITANTE_INVALIDA";
+            fx(() -> { e.pulsar("btnAutorizar"); e.pulsar("btnSolicitarCodigo"); return null; });
+            esperar(() -> fx(() -> e.existe("tvRespaldos") && e.texto("lbEstado").contains("firma")));
+            comprobar(fx(() -> e.nodo("btnAutorizar").isDisabled() && !e.nodo("btnRechazar").isDisabled()),
+                    "La firma del solicitante invalida impidio rechazar.");
+            e.ordenes.estadoResolucion = 200;
+            fx(() -> { e.pulsar("btnRechazar"); e.pulsar("btnSolicitarCodigo"); return null; });
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            e.capturarMfa();
+            esperar(() -> fx(() -> e.existe("tvOrdenes") && e.texto("lbEstado").contains("RECHAZADA")));
+            comprobar(e.ordenes.decisionEnviada == Decision.RECHAZAR, "No se conservo la decision de rechazar.");
+        }
+        try (Entorno e = new Entorno()) {
+            e.abrirDetalleAutorizador();
+            fx(() -> { e.pulsar("btnAutorizar"); e.pulsar("btnSolicitarCodigo"); return null; });
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            e.ordenes.falloResolucion = true;
+            e.capturarMfa();
+            esperar(() -> fx(() -> e.existe("tvOrdenes") && e.texto("lbEstado").contains("Revisa el estado")));
+            comprobar(e.ordenes.resoluciones.get() == 1, "Se reintento automaticamente una resolucion incierta.");
+        }
+        try (Entorno e = new Entorno()) {
+            e.abrirDetalleAutorizador();
+            fx(() -> { e.pulsar("btnAutorizar"); e.pulsar("btnSolicitarCodigo"); return null; });
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            e.ordenes.estadoResolucion = 401;
+            e.ordenes.errorResolucion = "TOKEN_INVALIDO";
+            e.capturarMfa();
+            esperar(() -> fx(() -> e.existe("tfUsuario")));
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "Una resolucion con 401 conservo la sesion.");
+        }
+    }
+
+    private static void probarResolucionSinConfirmacion() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.acceder();
+            fx(() -> { e.pulsar("btnConsultarOrdenes"); return null; });
+            esperar(() -> fx(() -> ((TableView<?>) e.nodo("tvOrdenes")).getItems().size() == 1));
+            fx(() -> {
+                ((TableView<?>) e.nodo("tvOrdenes")).getSelectionModel().select(0); e.pulsar("btnDetalle"); return null;
+            });
+            esperar(() -> fx(() -> e.existe("tvRespaldos")));
+            comprobar(fx(() -> !e.nodo("hbResolucion").isVisible()), "El operador tiene controles de resolucion.");
+        }
+        try (Entorno e = new Entorno()) {
+            e.servicio.rol = "AUTORIZADOR";
+            e.acceder();
+            fx(() -> { e.pulsar("btnConsultarOrdenes"); return null; });
+            esperar(() -> fx(() -> ((TableView<?>) e.nodo("tvOrdenes")).getItems().size() == 1));
+            fx(() -> {
+                ((TableView<?>) e.nodo("tvOrdenes")).getSelectionModel().select(0); e.pulsar("btnDetalle"); return null;
+            });
+            esperar(() -> fx(() -> e.existe("tvRespaldos")));
+            comprobar(fx(() -> e.nodo("btnAutorizar").isDisabled() && e.nodo("btnRechazar").isDisabled()),
+                    "Se permitio resolver sin llaves o una orden propia.");
         }
     }
 
@@ -527,6 +689,21 @@ public final class InterfazSesionTest {
             fx(() -> { pulsar("btnNuevaOrden"); return null; });
         }
 
+        private void abrirDetalleAutorizador() throws Exception {
+            servicio.rol = "AUTORIZADOR";
+            ordenes.lista = Collections.singletonList(new OrdenResumen(42, "solicitante01", "12.50",
+                    "Empresa | Norte", "PENDIENTE", 1800000000000L));
+            acceder();
+            fx(() -> { pulsar("btnCargarLlaves"); return null; });
+            esperar(() -> fx(() -> texto("lbEstado").equals("Llaves cargadas.")));
+            fx(() -> { pulsar("btnConsultarOrdenes"); return null; });
+            esperar(() -> fx(() -> ((TableView<?>) nodo("tvOrdenes")).getItems().size() == 1));
+            fx(() -> {
+                ((TableView<?>) nodo("tvOrdenes")).getSelectionModel().select(0); pulsar("btnDetalle"); return null;
+            });
+            esperar(() -> fx(() -> existe("tvRespaldos")));
+        }
+
         private void prepararOrden() throws Exception {
             Path archivo = temporal.resolve("respaldo.pdf");
             Files.write(archivo, "%PDF-1.4".getBytes(StandardCharsets.US_ASCII));
@@ -548,6 +725,7 @@ public final class InterfazSesionTest {
             servicio.verificacion.countDown();
             ordenes.espera.countDown();
             ordenes.esperaConsulta.countDown();
+            ordenes.esperaResolucion.countDown();
             visor.espera.countDown();
             fx(() -> { ventana.close(); aplicacion.stop(); return null; });
             try (Stream<Path> archivos = Files.walk(temporal)) {

@@ -14,7 +14,7 @@ de conexion conserva la ultima lista consultada.
 `FXMLDetalleOrden` muestra datos y descripcion de solo lectura, y los respaldos
 con nombre, tipo y tamano. Abrir documento solicita su contenido al servidor y lo
 abre en el visor del equipo. Volver a la lista conserva la ultima consulta; volver
-al menu descarta esa cache. Autorizar y rechazar pertenecen al siguiente incremento.
+al menu descarta esa cache. Autorizar y rechazar se describen en `resolucion-orden.md`.
 
 Consulta, descarga, escritura y apertura se realizan fuera del hilo JavaFX. Los
 botones de envio se bloquean durante su operacion; volver sigue disponible. Las

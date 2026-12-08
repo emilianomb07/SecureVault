@@ -25,6 +25,7 @@ import securevault.servidor.dominio.Monto;
 import securevault.servidor.dominio.Usuario;
 import securevault.servidor.protocolo.Firmas;
 import securevault.servidor.protocolo.Llaves;
+import securevault.servidor.protocolo.DatosResolucion;
 import securevault.servidor.seguridad.Bitacora;
 import securevault.servidor.seguridad.CifradoReposo;
 import securevault.servidor.seguridad.CodigoVerificacion;
@@ -315,28 +316,12 @@ public final class ServicioOrdenes {
 
     public Resultado resolverOrden(
             ServicioSesion.SesionActiva sesion,
-            String[] campos) throws SQLException {
-        if (campos.length != 6) {
-            return Resultado.texto(400, "DATOS_INVALIDOS");
-        }
-        int idOrden;
-        Decision decision;
-        long fecha;
-        char[] codigo;
-        String firma;
-        try {
-            idOrden = Integer.parseInt(textoCampo(campos[1]));
-            decision = Decision.desdeTexto(textoCampo(campos[2]));
-            fecha = Long.parseLong(textoCampo(campos[3]));
-            codigo = textoCampo(campos[4]).toCharArray();
-            firma = textoCampo(campos[5]);
-            if (idOrden <= 0 || fecha <= 0 || codigo.length != 6) {
-                Arrays.fill(codigo, '\0');
-                return Resultado.texto(400, "DATOS_INVALIDOS");
-            }
-        } catch (IllegalArgumentException ex) {
-            return Resultado.texto(400, "DATOS_INVALIDOS");
-        }
+            DatosResolucion datos) throws SQLException {
+        int idOrden = datos.getIdOrden();
+        Decision decision = datos.getDecision();
+        long fecha = datos.getFecha();
+        char[] codigo = datos.getCodigo();
+        String firma = datos.getFirma();
 
         try {
             PublicKey llaveAutorizador = cargarLlavePublica(sesion.username);
@@ -429,7 +414,7 @@ public final class ServicioOrdenes {
 
     private Resultado comprobarCodigoResolucion(CodigoDAO.RegistroResolucion reg) {
         if (reg == null) {
-            return Resultado.texto(401, "CODIGO_INCORRECTO");
+            return Resultado.texto(410, "CODIGO_NO_DISPONIBLE");
         }
         if (reg.intentos >= configuracion.getCodigoIntentos()) {
             return Resultado.texto(423, "INTENTOS_AGOTADOS");

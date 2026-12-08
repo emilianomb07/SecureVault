@@ -29,6 +29,8 @@ import securevault.cliente.controlador.FXMLDetalleOrdenController;
 import securevault.cliente.modelo.pojo.DocumentoAdjunto;
 import securevault.cliente.modelo.pojo.OrdenRegistro;
 import securevault.cliente.modelo.pojo.OrdenResumen;
+import securevault.cliente.modelo.pojo.OrdenDetalle;
+import securevault.cliente.modelo.pojo.Decision;
 import securevault.cliente.modelo.pojo.DocumentoResumen;
 import securevault.cliente.modelo.pojo.DocumentoDescargado;
 import securevault.cliente.utilidades.DocumentosTemporales;
@@ -55,6 +57,9 @@ public class SecureVaultCliente extends Application {
     private FXMLRegistrarOrdenController registro;
     private FXMLConsultarOrdenesController consulta;
     private FXMLDetalleOrdenController detalle;
+    private OrdenDetalle ordenAbierta;
+    private Decision decisionResolucion;
+    private boolean firmaSolicitanteInvalida;
     private List<OrdenResumen> ultimasOrdenes = Collections.emptyList();
     private Sesion sesion;
     private LlavesLocales llaves;
@@ -307,6 +312,9 @@ public class SecureVaultCliente extends Application {
         FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLConsultarOrdenes.fxml"));
         Parent vista = cargador.load();
         versionVista++;
+        limpiarResolucion();
+        ordenAbierta = null;
+        firmaSolicitanteInvalida = false;
         if (detalle != null) { detalle.limpiar(); detalle = null; }
         consulta = cargador.getController();
         consulta.configurar(this, sesion.getRol(), ultimasOrdenes);
@@ -314,6 +322,10 @@ public class SecureVaultCliente extends Application {
     }
 
     public void actualizarOrdenes() {
+        actualizarOrdenes("");
+    }
+
+    private void actualizarOrdenes(String mensaje) {
         if (!puedeConsultar() || consulta == null) { return; }
         FXMLConsultarOrdenesController actual = consulta;
         actual.establecerOcupado("Consultando órdenes...");
@@ -322,7 +334,8 @@ public class SecureVaultCliente extends Application {
         ejecutar(() -> cerrada || version != versionVista ? null : servicioOrdenes.consultar(token), lista -> {
             ultimasOrdenes = lista;
             actual.mostrarOrdenes(lista);
-        }, ex -> errorConsulta(ex, actual::mostrarEstado), lista -> { });
+            if (!mensaje.isEmpty()) { actual.mostrarEstado(mensaje); }
+        }, ex -> errorConsulta(ex, texto -> actual.mostrarEstado(mensaje.isEmpty() ? texto : mensaje + " " + texto)), lista -> { });
     }
 
     public void abrirDetalle(OrdenResumen orden) {
@@ -333,15 +346,123 @@ public class SecureVaultCliente extends Application {
         long version = versionVista;
         ejecutar(() -> cerrada || version != versionVista ? null : servicioOrdenes.obtenerDetalle(token, orden.getId()), datos -> {
             try {
-                FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLDetalleOrden.fxml"));
-                Parent vista = cargador.load();
-                versionVista++;
-                detalle = cargador.getController();
-                detalle.configurar(this, datos);
                 actual.mostrarEstado("");
-                mostrar(vista, "Detalle de orden", 760, 620, 560);
+                firmaSolicitanteInvalida = false;
+                mostrarDetalle(datos, "");
             } catch (IOException ex) { actual.mostrarEstado("No se pudo abrir el detalle de la orden."); }
         }, ex -> errorConsulta(ex, actual::mostrarEstado), datos -> { });
+    }
+
+    private void mostrarDetalle(OrdenDetalle datos, String mensaje) throws IOException {
+        FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLDetalleOrden.fxml"));
+        Parent vista = cargador.load();
+        versionVista++;
+        limpiarResolucion();
+        ordenAbierta = datos;
+        detalle = cargador.getController();
+        detalle.configurar(this, datos);
+        detalle.configurarResolucion(sesion, llaves != null);
+        if (firmaSolicitanteInvalida) { detalle.marcarFirmaInvalida(); }
+        if (!mensaje.isEmpty()) { detalle.mostrarEstado(mensaje); }
+        mostrar(vista, "Detalle de orden", 760, 740, 700);
+    }
+
+    private boolean puedeResolver() {
+        return puedeConsultar() && "AUTORIZADOR".equals(sesion.getRol()) && llaves != null
+                && ordenAbierta != null && "PENDIENTE".equals(ordenAbierta.getResumen().getEstado())
+                && !sesion.getUsername().equals(ordenAbierta.getResumen().getSolicitante());
+    }
+
+    public void solicitarCodigoResolucion(Decision decision) {
+        if (decision == null || !puedeResolver() || detalle == null
+                || (firmaSolicitanteInvalida && decision == Decision.AUTORIZAR)) { return; }
+        FXMLDetalleOrdenController actual = detalle;
+        actual.establecerOcupado("Solicitando código de confirmación...");
+        String token = sesion.getToken();
+        int id = ordenAbierta.getResumen().getId();
+        long version = versionVista;
+        ejecutar(() -> {
+            if (cerrada || version != versionVista) { return null; }
+            servicioOrdenes.solicitarCodigo(token, id, decision);
+            return Boolean.TRUE;
+        }, resultado -> {
+            try {
+                FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLVerificacionMFA.fxml"));
+                Parent vista = cargador.load();
+                versionVista++;
+                decisionResolucion = decision;
+                mfa = cargador.getController();
+                mfa.configurar(this::resolverConMfa, this::cancelarResolucionMfa,
+                        (decision == Decision.AUTORIZAR ? "Autorizar" : "Rechazar") + " orden " + id, false);
+                mfa.mostrarEstado("Se envió un código al correo registrado. Confirma la decisión con el teclado virtual.");
+                mostrar(vista, "Confirmar resolución", 600, 640);
+            } catch (IOException ex) { actual.mostrarEstado("No se pudo abrir la confirmación. Solicita un código nuevamente."); }
+        }, ex -> errorResolucion(ex, false), resultado -> { });
+    }
+
+    private void resolverConMfa(SecretoTemporal codigo) {
+        if (!puedeResolver() || decisionResolucion == null || mfa == null) { codigo.close(); return; }
+        FXMLVerificacionMFAController actual = mfa;
+        String token = sesion.getToken();
+        String usuario = sesion.getUsername();
+        int id = ordenAbierta.getResumen().getId();
+        Decision decision = decisionResolucion;
+        PrivateKey privada = llaves.getPrivada();
+        long version = versionVista;
+        ejecutar(() -> {
+            try (SecretoTemporal secreto = codigo) {
+                if (cerrada || version != versionVista) { return null; }
+                return servicioOrdenes.resolver(token, usuario, id, decision, secreto, privada);
+            }
+        }, estado -> {
+            actual.limpiarCodigo();
+            volverAListaResolucion("Orden " + id + ": " + estado + ".");
+        }, ex -> errorResolucion(ex, true), estado -> { });
+    }
+
+    private void errorResolucion(Exception ex, boolean enviada) {
+        if (ex instanceof ErrorOrdenException) {
+            ErrorOrdenException error = (ErrorOrdenException) ex;
+            if (error.getEstado() == 401) {
+                limpiarSesion(); volverAlInicio(error.getMessage()); return;
+            }
+            if ("ORDEN_YA_RESUELTA".equals(error.getCodigo())) {
+                volverAListaResolucion(error.getMessage()); return;
+            }
+            if ("FIRMA_SOLICITANTE_INVALIDA".equals(error.getCodigo())) { firmaSolicitanteInvalida = true; }
+            if (enviada && error.getEstado() == 422) {
+                mfa.limpiarCodigo(); mfa.mostrarEstado(error.getMessage()); return;
+            }
+            if (error.getEstado() < 500) { regresarAlDetalle(error.getMessage()); return; }
+        }
+        if (enviada) {
+            volverAListaResolucion("No se pudo confirmar la resolución. Revisa el estado de la orden antes de intentarlo nuevamente.");
+        } else {
+            detalle.mostrarEstado(ex instanceof ErrorOrdenException ? ex.getMessage() : mensaje(ex));
+        }
+    }
+
+    private void cancelarResolucionMfa() { regresarAlDetalle(""); }
+
+    private void regresarAlDetalle(String mensaje) {
+        try { mostrarDetalle(ordenAbierta, mensaje); }
+        catch (IOException ex) {
+            if (mfa != null) { mfa.mostrarEstado("No se pudo abrir el detalle. Intenta cancelar nuevamente."); }
+            else if (detalle != null) { detalle.mostrarEstado("No se pudo abrir el detalle."); }
+        }
+    }
+
+    private void volverAListaResolucion(String mensaje) {
+        try { mostrarConsulta(); actualizarOrdenes(mensaje); }
+        catch (IOException ex) {
+            if (mfa != null) { mfa.mostrarEstado(mensaje + " No se pudo abrir la lista. Cancela para regresar al detalle."); }
+            else if (detalle != null) { detalle.mostrarEstado(mensaje); }
+        }
+    }
+
+    private void limpiarResolucion() {
+        if (mfa != null) { mfa.limpiarCodigo(); mfa = null; }
+        decisionResolucion = null;
     }
 
     public void abrirDocumento(DocumentoResumen documento) {
@@ -385,6 +506,9 @@ public class SecureVaultCliente extends Application {
     }
 
     private void limpiarConsultas() {
+        limpiarResolucion();
+        ordenAbierta = null;
+        firmaSolicitanteInvalida = false;
         if (consulta != null) { consulta.limpiar(); consulta = null; }
         if (detalle != null) { detalle.limpiar(); detalle = null; }
         ultimasOrdenes = Collections.emptyList();

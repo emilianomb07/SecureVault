@@ -10,10 +10,14 @@ import javafx.scene.control.Label;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
 import securevault.cliente.SecureVaultCliente;
 import securevault.cliente.modelo.pojo.OrdenDetalle;
 import securevault.cliente.modelo.pojo.OrdenResumen;
 import securevault.cliente.modelo.pojo.DocumentoResumen;
+import securevault.cliente.modelo.pojo.Sesion;
+import securevault.cliente.modelo.pojo.Decision;
 
 public class FXMLDetalleOrdenController {
 
@@ -25,8 +29,19 @@ public class FXMLDetalleOrdenController {
     @FXML private TableColumn<DocumentoResumen, String> colTipo;
     @FXML private TableColumn<DocumentoResumen, String> colTamano;
     @FXML private Button btnAbrirDocumento;
+    @FXML private HBox hbResolucion;
+    @FXML private VBox vbConfirmacionResolucion;
+    @FXML private Label lbConfirmacionResolucion;
+    @FXML private Button btnAutorizar;
+    @FXML private Button btnRechazar;
+    @FXML private Button btnSolicitarCodigo;
+    @FXML private Button btnSeguirRevisando;
     private SecureVaultCliente aplicacion;
     private boolean ocupado;
+    private boolean puedeResolver;
+    private boolean firmaInvalida;
+    private Decision decision;
+    private OrdenResumen orden;
 
     @FXML
     private void initialize() {
@@ -40,7 +55,7 @@ public class FXMLDetalleOrdenController {
 
     public void configurar(SecureVaultCliente aplicacion, OrdenDetalle detalle) {
         this.aplicacion = aplicacion;
-        OrdenResumen orden = detalle.getResumen();
+        orden = detalle.getResumen();
         lbTitulo.setText("Orden " + orden.getId());
         DateTimeFormatter formato = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneId.systemDefault());
         taDetalle.setText("Solicitante: " + orden.getSolicitante() + "\nMonto: " + orden.getMonto()
@@ -49,6 +64,43 @@ public class FXMLDetalleOrdenController {
                 + "\n\nDescripción:\n" + detalle.getDescripcion());
         tvRespaldos.getItems().setAll(detalle.getDocumentos());
     }
+
+    public void configurarResolucion(Sesion sesion, boolean llavesCargadas) {
+        boolean autorizador = "AUTORIZADOR".equals(sesion.getRol());
+        hbResolucion.setVisible(autorizador);
+        hbResolucion.setManaged(autorizador);
+        puedeResolver = autorizador && llavesCargadas && "PENDIENTE".equals(orden.getEstado())
+                && !orden.getSolicitante().equals(sesion.getUsername());
+        if (autorizador && orden.getSolicitante().equals(sesion.getUsername())) {
+            lbEstado.setText("No puedes resolver una orden que tú registraste.");
+        } else if (autorizador && !llavesCargadas) {
+            lbEstado.setText("Carga tus llaves desde el menú para resolver esta orden.");
+        }
+        actualizarBotones();
+    }
+
+    @FXML private void autorizar() { confirmarDecision(Decision.AUTORIZAR); }
+    @FXML private void rechazar() { confirmarDecision(Decision.RECHAZAR); }
+    private void confirmarDecision(Decision seleccionada) {
+        if (ocupado || !puedeResolver || (firmaInvalida && seleccionada == Decision.AUTORIZAR)) { return; }
+        decision = seleccionada;
+        lbConfirmacionResolucion.setText("¿" + (decision == Decision.AUTORIZAR ? "Autorizar" : "Rechazar")
+                + " la orden " + orden.getId() + " por " + orden.getMonto() + " a favor de " + orden.getBeneficiario() + "?");
+        vbConfirmacionResolucion.setVisible(true);
+        vbConfirmacionResolucion.setManaged(true);
+        actualizarBotones();
+    }
+    @FXML private void seguirRevisando() {
+        if (ocupado) { return; }
+        decision = null;
+        vbConfirmacionResolucion.setVisible(false);
+        vbConfirmacionResolucion.setManaged(false);
+        actualizarBotones();
+    }
+    @FXML private void solicitarCodigo() {
+        if (!ocupado && decision != null && aplicacion != null) { aplicacion.solicitarCodigoResolucion(decision); }
+    }
+    public void marcarFirmaInvalida() { firmaInvalida = true; actualizarBotones(); }
 
     @FXML private void abrirDocumento() {
         DocumentoResumen documento = tvRespaldos.getSelectionModel().getSelectedItem();
@@ -61,6 +113,10 @@ public class FXMLDetalleOrdenController {
     private void actualizarBotones() {
         tvRespaldos.setDisable(ocupado);
         btnAbrirDocumento.setDisable(ocupado || tvRespaldos.getSelectionModel().getSelectedItem() == null);
+        btnAutorizar.setDisable(ocupado || !puedeResolver || firmaInvalida || decision != null);
+        btnRechazar.setDisable(ocupado || !puedeResolver || decision != null);
+        btnSolicitarCodigo.setDisable(ocupado || decision == null);
+        btnSeguirRevisando.setDisable(ocupado);
     }
     public void limpiar() { tvRespaldos.getItems().clear(); taDetalle.clear(); }
 }

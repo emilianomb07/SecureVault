@@ -14,7 +14,7 @@
         <Insets top="24.0" right="24.0" bottom="24.0" left="24.0" />
     </padding>
     <Label text="SecureVault" style="-fx-font-size: 28px;" />
-    <Label text="Verificar código" style="-fx-font-size: 18px;" />
+    <Label fx:id="lbTituloCodigo" text="Verificar código" style="-fx-font-size: 18px;" wrapText="true" />
     <Label text="Introduce el código de verificación mediante el teclado virtual."
            maxWidth="360.0" alignment="CENTER" wrapText="true" />
     <fx:include fx:id="teclado" source="FXMLTecladoMFA.fxml" />
