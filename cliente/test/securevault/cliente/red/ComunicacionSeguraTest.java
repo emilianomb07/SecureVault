@@ -132,11 +132,11 @@ public final class ComunicacionSeguraTest {
             esperarFallo(() -> CifradoHibrido.abrirRespuesta(respuesta, llave, 65536));
             esperarFallo(() -> CifradoHibrido.abrirRespuesta(paquete, llave, 65536));
             byte[] version = datos.clone();
-            version[3] = 2;
+            version[0] = '2';
             esperarFallo(() -> Mensaje.decodificar(version, 65536));
-            byte[] longitud = datos.clone();
-            Arrays.fill(longitud, 20, 24, (byte) 127);
-            esperarFallo(() -> Mensaje.decodificar(longitud, 65536));
+            byte[] separadorExtra = (new String(datos, StandardCharsets.UTF_8) + "|extra")
+                    .getBytes(StandardCharsets.UTF_8);
+            esperarFallo(() -> Mensaje.decodificar(separadorExtra, 65536));
             esperarFallo(() -> Trama.leer(new DataInputStream(new ByteArrayInputStream(
                     new byte[] {-1, -1, -1, -1})), 1024));
         } finally {

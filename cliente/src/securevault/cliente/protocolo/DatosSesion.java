@@ -1,11 +1,12 @@
 package securevault.cliente.protocolo;
 
-import java.io.ByteArrayInputStream;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Base64;
 
 public final class DatosSesion implements AutoCloseable {
 
@@ -36,31 +37,91 @@ public final class DatosSesion implements AutoCloseable {
     }
 
     private static byte[] codificar(String referencia, char[] secreto) {
-        byte[] texto = referencia.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buffer = ByteBuffer.allocate(8 + texto.length + secreto.length * 2);
-        buffer.putInt(texto.length).put(texto).putInt(secreto.length);
-        for (char caracter : secreto) { buffer.putChar(caracter); }
-        return buffer.array();
+        byte[] refBytes = referencia.getBytes(StandardCharsets.UTF_8);
+        byte[] refBase64 = Base64.getEncoder().encode(refBytes);
+        byte[] secretoUtf8 = codificarCaracteres(secreto);
+        byte[] secretoBase64 = null;
+        try {
+            secretoBase64 = Base64.getEncoder().encode(secretoUtf8);
+            byte[] salida = new byte[refBase64.length + 1 + secretoBase64.length];
+            System.arraycopy(refBase64, 0, salida, 0, refBase64.length);
+            salida[refBase64.length] = '|';
+            System.arraycopy(secretoBase64, 0, salida, refBase64.length + 1, secretoBase64.length);
+            return salida;
+        } finally {
+            Arrays.fill(secretoUtf8, (byte) 0);
+            if (secretoBase64 != null) {
+                Arrays.fill(secretoBase64, (byte) 0);
+            }
+        }
     }
 
     public static DatosSesion leer(byte[] contenido, boolean mfa) throws IOException {
+        if (contenido == null || contenido.length == 0) {
+            throw new IOException("Datos de sesion invalidos.");
+        }
+        int[] pipes = Mensaje.buscarSeparadores(contenido, 1);
+        byte[] refBase64 = Arrays.copyOfRange(contenido, 0, pipes[0]);
+        byte[] secretoBase64 = Arrays.copyOfRange(contenido, pipes[0] + 1, contenido.length);
+        byte[] secretoUtf8 = null;
         char[] secreto = null;
-        try (DataInputStream entrada = new DataInputStream(new ByteArrayInputStream(contenido))) {
-            byte[] texto = Mensaje.leerCampo(entrada, mfa ? 4096 : 200);
-            String referencia = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(texto)).toString();
-            int longitud = entrada.readInt();
-            if (referencia.isEmpty() || (!mfa && referencia.length() > 50)
-                    || longitud < 1 || longitud > (mfa ? 6 : 1024)
-                    || entrada.available() != longitud * 2) {
-                throw new IOException("Datos de sesion invalidos.");
+        try {
+            byte[] refBytes = Base64.getDecoder().decode(refBase64);
+            if (refBytes.length == 0 || refBytes.length > (mfa ? 4096 : 200)) {
+                throw new IOException("Referencia invalida.");
             }
-            secreto = new char[longitud];
-            for (int i = 0; i < longitud; i++) { secreto[i] = entrada.readChar(); }
-            if (mfa && !esCodigo(secreto)) { throw new IOException("Codigo invalido."); }
+            String referencia = Mensaje.textoEstricto(refBytes, 0, refBytes.length);
+            if (referencia.isEmpty() || (!mfa && referencia.length() > 50)) {
+                throw new IOException("Referencia invalida.");
+            }
+            secretoUtf8 = Base64.getDecoder().decode(secretoBase64);
+            secreto = decodificarCaracteres(secretoUtf8);
+            if (secreto.length < 1 || secreto.length > (mfa ? 6 : 1024)) {
+                throw new IOException("Longitud de secreto invalida.");
+            }
+            if (mfa && !esCodigo(secreto)) {
+                throw new IOException("Codigo invalido.");
+            }
             return new DatosSesion(referencia, secreto);
+        } catch (IllegalArgumentException ex) {
+            if (secreto != null) { Arrays.fill(secreto, '\0'); }
+            throw new IOException("Datos de sesion invalidos.", ex);
         } catch (IOException | RuntimeException ex) {
             if (secreto != null) { Arrays.fill(secreto, '\0'); }
             throw ex;
+        } finally {
+            Arrays.fill(secretoBase64, (byte) 0);
+            if (secretoUtf8 != null) {
+                Arrays.fill(secretoUtf8, (byte) 0);
+            }
+        }
+    }
+
+    private static byte[] codificarCaracteres(char[] caracteres) {
+        try {
+            ByteBuffer buffer = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(caracteres));
+            byte[] resultado = new byte[buffer.remaining()];
+            buffer.get(resultado);
+            if (buffer.hasArray()) {
+                Arrays.fill(buffer.array(), (byte) 0);
+            }
+            return resultado;
+        } catch (CharacterCodingException ex) {
+            throw new IllegalArgumentException("Caracteres invalidos en el secreto.", ex);
+        }
+    }
+
+    private static char[] decodificarCaracteres(byte[] bytes) throws IOException {
+        try {
+            CharBuffer buffer = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes));
+            char[] resultado = new char[buffer.remaining()];
+            buffer.get(resultado);
+            if (buffer.hasArray()) {
+                Arrays.fill(buffer.array(), '\0');
+            }
+            return resultado;
+        } catch (CharacterCodingException ex) {
+            throw new IOException("Secreto UTF-8 invalido.", ex);
         }
     }
 

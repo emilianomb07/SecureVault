@@ -32,20 +32,24 @@ Si se satura la cola, se cierra la conexion nueva.
 
 ## Mensaje interno
 
-El mensaje se cifra completo. Sus campos, en orden, son:
+El mensaje se cifra completo. Viaja en UTF-8 con campos separados por `|`:
+
+```text
+1|UUID|OPERACION|estado|Base64(datos)
+```
 
 | Campo | Codificacion |
 |---|---|
-| Version | Entero de 32 bits, valor 1 |
-| Identificador | UUID: dos enteros de 64 bits |
-| Operacion | Longitud de 32 bits y texto UTF-8 estricto, entre 1 y 128 bytes |
-| Estado | Entero de 32 bits; 0 en solicitudes, 100 a 599 en respuestas |
-| Datos | Longitud de 32 bits y contenido binario |
+| Version | Texto `1` |
+| Identificador | UUID estandar |
+| Operacion | Texto UTF-8 estricto sin `|`, entre 1 y 128 bytes |
+| Estado | Entero decimal; `0` en solicitudes, `100` a `599` en respuestas |
+| Datos | Contenido binario en Base64 estandar (vacio si no hay datos) |
 
-No se permiten bytes sobrantes. La respuesta conserva el UUID y la operacion;
-el cliente comprueba ambos antes de aceptarla. No se serializan objetos Java.
-Los UUID asocian respuestas con solicitudes; no son autenticacion ni un mecanismo
-de rechazo de solicitudes repetidas.
+No se permiten separadores adicionales ni campos sobrantes. La respuesta conserva
+el UUID y la operacion; el cliente comprueba ambos antes de aceptarla. No se
+serializan objetos Java. Los UUID asocian respuestas con solicitudes; no son
+autenticacion ni un mecanismo de rechazo de solicitudes repetidas.
 
 La operacion tecnica es `COMPROBAR_CONEXION`, sin datos. Responde con estado
 200 y datos UTF-8 `DISPONIBLE`. Datos inesperados producen 400 y una operacion
@@ -64,16 +68,13 @@ protege con RSA-OAEP, SHA-256 y MGF1-SHA-256, etiqueta vacia. Las llaves RSA
 admitidas tienen entre 2048 y 4096 bits.
 
 El contenido se protege con AES-GCM, IV aleatorio de 12 bytes y etiqueta de 128 bits.
-La respuesta utiliza la misma llave AES y un IV nuevo. El identificador de direccion
-del paquete se incluye como datos autenticados (AAD) en GCM, de modo que una
-solicitud no pueda interpretarse como respuesta.
+La respuesta utiliza la misma llave AES y un IV nuevo. El prefijo de direccion
+(`SOLICITUD` o `CIFRADA`) se incluye como datos autenticados (AAD) en GCM, de modo
+que una solicitud no pueda interpretarse como respuesta.
 
 | Solicitud cifrada | Respuesta cifrada |
 |---|---|
-| Entero `0x53560101` | Entero `0x53560102` |
-| Longitud y llave AES protegida con RSA, hasta 512 bytes | Sin llave RSA |
-| IV de 12 bytes | IV de 12 bytes |
-| Longitud y cifrado GCM, incluida la etiqueta | Longitud y cifrado GCM, incluida la etiqueta |
+| `SOLICITUD\|Base64(llaveRSA)\|Base64(IV)\|Base64(cifradoGCM)` | `CIFRADA\|Base64(IV)\|Base64(cifradoGCM)` |
 
 Las llaves AES y los buffers claros temporales del intercambio se sobrescriben
 al terminar. Esto no supone que todas las copias internas de la JVM y sus

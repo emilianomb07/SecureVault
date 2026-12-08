@@ -1,15 +1,17 @@
 package securevault.cliente.protocolo;
 
-import java.io.ByteArrayInputStream;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
-import java.util.UUID;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.UUID;
 
 public final class Mensaje implements AutoCloseable {
+
+    private static final String VERSION = "1";
+    private static final String SEPARADOR = "|";
 
     private final UUID id;
     private final String operacion;
@@ -18,6 +20,7 @@ public final class Mensaje implements AutoCloseable {
 
     private Mensaje(UUID id, String operacion, int estado, byte[] datos) {
         if (id == null || operacion == null || operacion.isEmpty()
+                || operacion.contains(SEPARADOR)
                 || operacion.getBytes(StandardCharsets.UTF_8).length > 128
                 || estado < 0 || estado > 599 || datos == null) {
             throw new IllegalArgumentException("Mensaje invalido.");
@@ -44,48 +47,78 @@ public final class Mensaje implements AutoCloseable {
     public int getEstado() { return estado; }
     public byte[] getDatos() { return datos.clone(); }
 
-    public byte[] codificar() throws IOException {
-        byte[] nombre = operacion.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buffer = ByteBuffer.allocate(32 + nombre.length + datos.length);
-        buffer.putInt(1).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits());
-        buffer.putInt(nombre.length).put(nombre).putInt(estado).putInt(datos.length).put(datos);
-        return buffer.array();
+    public byte[] codificar() {
+        byte[] encabezado = (VERSION + SEPARADOR + id + SEPARADOR + operacion
+                + SEPARADOR + estado + SEPARADOR).getBytes(StandardCharsets.UTF_8);
+        byte[] datosBase64 = Base64.getEncoder().encode(datos);
+        byte[] salida = new byte[encabezado.length + datosBase64.length];
+        try {
+            System.arraycopy(encabezado, 0, salida, 0, encabezado.length);
+            System.arraycopy(datosBase64, 0, salida, encabezado.length, datosBase64.length);
+            return salida;
+        } finally {
+            Arrays.fill(datosBase64, (byte) 0);
+        }
     }
 
     public static Mensaje decodificar(byte[] contenido, int maximo) throws IOException {
-        if (contenido.length > maximo) {
+        if (contenido == null || contenido.length > maximo) {
             throw new IOException("Mensaje demasiado grande.");
         }
-        try (DataInputStream entrada = new DataInputStream(new ByteArrayInputStream(contenido))) {
-            if (entrada.readInt() != 1) {
-                throw new IOException("Version de mensaje no soportada.");
+        int[] pipes = buscarSeparadores(contenido, 4);
+        String version = textoEstricto(contenido, 0, pipes[0]);
+        if (!VERSION.equals(version)) {
+            throw new IOException("Version de mensaje no soportada.");
+        }
+        String idTexto = textoEstricto(contenido, pipes[0] + 1, pipes[1]);
+        String operacion = textoEstricto(contenido, pipes[1] + 1, pipes[2]);
+        String estadoTexto = textoEstricto(contenido, pipes[2] + 1, pipes[3]);
+
+        byte[] datosBase64 = Arrays.copyOfRange(contenido, pipes[3] + 1, contenido.length);
+        byte[] datos = null;
+        try {
+            UUID id = UUID.fromString(idTexto);
+            int estado = Integer.parseInt(estadoTexto);
+            datos = Base64.getDecoder().decode(datosBase64);
+            if (datos.length > maximo) {
+                throw new IOException("Datos del mensaje demasiado grandes.");
             }
-            UUID id = new UUID(entrada.readLong(), entrada.readLong());
-            byte[] nombre = leerCampo(entrada, 128);
-            String operacion = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(nombre)).toString();
-            int estado = entrada.readInt();
-            byte[] datos = leerCampo(entrada, maximo);
-            try {
-                if (entrada.available() != 0) {
-                    throw new IOException("Datos adicionales en el mensaje.");
-                }
-                return new Mensaje(id, operacion, estado, datos);
-            } finally {
+            return new Mensaje(id, operacion, estado, datos);
+        } catch (IllegalArgumentException ex) {
+            throw new IOException("Mensaje invalido.", ex);
+        } finally {
+            Arrays.fill(datosBase64, (byte) 0);
+            if (datos != null) {
                 Arrays.fill(datos, (byte) 0);
             }
-        } catch (CharacterCodingException | IllegalArgumentException ex) {
-            throw new IOException("Mensaje invalido.", ex);
         }
     }
 
-    static byte[] leerCampo(DataInputStream entrada, int maximo) throws IOException {
-        int longitud = entrada.readInt();
-        if (longitud < 0 || longitud > maximo || longitud > entrada.available()) {
-            throw new IOException("Longitud interna invalida.");
+    static int[] buscarSeparadores(byte[] contenido, int esperados) throws IOException {
+        int[] posiciones = new int[esperados];
+        int encontrados = 0;
+        for (int i = 0; i < contenido.length; i++) {
+            if (contenido[i] == '|') {
+                if (encontrados == esperados) {
+                    throw new IOException("Formato de mensaje con separadores adicionales.");
+                }
+                posiciones[encontrados++] = i;
+            }
         }
-        byte[] valor = new byte[longitud];
-        entrada.readFully(valor);
-        return valor;
+        if (encontrados != esperados) {
+            throw new IOException("Formato de mensaje incompleto.");
+        }
+        return posiciones;
+    }
+
+    static String textoEstricto(byte[] contenido, int inicio, int fin) throws IOException {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .decode(ByteBuffer.wrap(contenido, inicio, fin - inicio))
+                    .toString();
+        } catch (CharacterCodingException ex) {
+            throw new IOException("Texto UTF-8 invalido.", ex);
+        }
     }
 
     @Override

@@ -10,13 +10,18 @@ Se reutilizan la conexion JDBC, las tablas existentes y el canal cifrado descrit
 | `INICIAR_SESION` | Nombre de usuario y contrasena | 202 con una referencia JWT de MFA |
 | `VERIFICAR_MFA` | Referencia de MFA y codigo | 200 con un JWT de acceso |
 
-`DatosSesion` define el mismo formato en cliente y servidor. El cuerpo contiene:
-un entero de 32 bits con la longitud del texto de referencia, ese texto UTF-8,
-un entero con la cantidad de caracteres del secreto y los caracteres UTF-16BE.
+`DatosSesion` define el mismo formato en cliente y servidor. El cuerpo viaja en
+UTF-8 como dos campos Base64 separados por `|`:
+
+```text
+Base64(referencia)|Base64(secretoUtf8)
+```
+
 Para iniciar, la referencia es el usuario (hasta 50 caracteres, hasta 200 bytes UTF-8)
 y el secreto es la contrasena (1 a 1024 caracteres). Para verificar, es la referencia
 JWT (hasta 4096 bytes UTF-8) y un codigo de exactamente seis digitos ASCII.
-No se admiten bytes sobrantes ni longitudes superiores a los bytes disponibles.
+No se admiten separadores adicionales y los buffers temporales del secreto se limpian
+al terminar sin convertir el secreto en `String`.
 
 Las respuestas exitosas llevan el JWT como texto UTF-8. El de acceso contiene
 `sub` (id del usuario), `username`, `rol`, `jti`, `iat`, `exp`, emisor y audiencia.
