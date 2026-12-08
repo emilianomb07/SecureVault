@@ -4,8 +4,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.util.Arrays;
+import java.util.List;
 import securevault.cliente.configuracion.Configuracion;
 import securevault.cliente.modelo.pojo.OrdenRegistro;
+import securevault.cliente.modelo.pojo.OrdenResumen;
+import securevault.cliente.modelo.pojo.OrdenDetalle;
+import securevault.cliente.modelo.pojo.DocumentoResumen;
+import securevault.cliente.modelo.pojo.DocumentoDescargado;
 import securevault.cliente.protocolo.DatosOrdenes;
 import securevault.cliente.protocolo.Firmas;
 import securevault.cliente.protocolo.Mensaje;
@@ -45,6 +50,44 @@ public class ServicioOrdenes {
                 if (id <= 0) { throw new IOException("La confirmación no contiene un identificador válido."); }
                 return id;
             } finally { Arrays.fill(datos, (byte) 0); }
+        } finally { Arrays.fill(contenido, (byte) 0); }
+    }
+
+    public List<OrdenResumen> consultar(String token) throws Exception {
+        try (Mensaje respuesta = enviar("CONSULTAR_ORDENES", DatosOrdenes.codificarConsulta(token))) {
+            byte[] datos = respuesta.getDatos();
+            try { return DatosOrdenes.leerLista(datos); }
+            finally { Arrays.fill(datos, (byte) 0); }
+        }
+    }
+
+    public OrdenDetalle obtenerDetalle(String token, int id) throws Exception {
+        try (Mensaje respuesta = enviar("OBTENER_DETALLE", DatosOrdenes.codificarIdentificador(token, id))) {
+            byte[] datos = respuesta.getDatos();
+            try { return DatosOrdenes.leerDetalle(datos, id); }
+            finally { Arrays.fill(datos, (byte) 0); }
+        }
+    }
+
+    public DocumentoDescargado obtenerDocumento(String token, DocumentoResumen documento) throws Exception {
+        try (Mensaje respuesta = enviar("OBTENER_DOCUMENTO", DatosOrdenes.codificarIdentificador(token, documento.getId()))) {
+            byte[] datos = respuesta.getDatos();
+            try { return DatosOrdenes.leerDocumento(datos, documento); }
+            finally { Arrays.fill(datos, (byte) 0); }
+        }
+    }
+
+    private Mensaje enviar(String operacion, byte[] contenido) throws Exception {
+        try (Mensaje solicitud = Mensaje.solicitud(operacion, contenido)) {
+            Mensaje respuesta = conexion().enviar(solicitud);
+            if (respuesta.getEstado() != 200) {
+                try (Mensaje error = respuesta) {
+                    byte[] datos = error.getDatos();
+                    try { throw new ErrorOrdenException(error.getEstado(), new String(datos, StandardCharsets.UTF_8)); }
+                    finally { Arrays.fill(datos, (byte) 0); }
+                }
+            }
+            return respuesta;
         } finally { Arrays.fill(contenido, (byte) 0); }
     }
 }

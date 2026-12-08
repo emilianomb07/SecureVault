@@ -133,13 +133,14 @@ public final class Despachador {
             return ordenes().registrarOrden(sesion, campos);
         }
         if ("CONSULTAR_ORDENES".equals(op)) {
+            if (campos.length != 1) { return ServicioOrdenes.Resultado.texto(400, "DATOS_INVALIDOS"); }
             return ordenes().consultarOrdenes(sesion);
         }
         if ("OBTENER_DETALLE".equals(op)) {
-            return ordenes().obtenerDetalle(campos);
+            return ordenes().obtenerDetalle(sesion, campos);
         }
         if ("OBTENER_DOCUMENTO".equals(op)) {
-            return ordenes().obtenerDocumento(campos);
+            return ordenes().obtenerDocumento(sesion, campos);
         }
         if ("SOLICITAR_CODIGO_RESOLUCION".equals(op)) {
             return ordenes().solicitarCodigoResolucion(sesion, campos);
@@ -151,7 +152,7 @@ public final class Despachador {
         if ("REGISTRAR_ORDEN".equals(op)) {
             return new String[] {"OPERADOR"};
         }
-        if ("CONSULTAR_ORDENES".equals(op)) {
+        if ("CONSULTAR_ORDENES".equals(op) || "OBTENER_DETALLE".equals(op) || "OBTENER_DOCUMENTO".equals(op)) {
             return new String[] {"OPERADOR", "AUTORIZADOR"};
         }
         return new String[] {"AUTORIZADOR"};

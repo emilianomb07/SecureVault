@@ -52,6 +52,17 @@ public final class DocumentoDAO {
         }
     }
 
+    public DocumentoResumen buscarResumenPorId(Connection conexion, int idDocumento) throws SQLException {
+        try (PreparedStatement consulta = conexion.prepareStatement(
+                "SELECT id_documento, id_orden, nombre, tipo, tamano FROM documentos WHERE id_documento = ?")) {
+            consulta.setInt(1, idDocumento);
+            try (ResultSet r = consulta.executeQuery()) {
+                return r.next() ? new DocumentoResumen(r.getInt(1), r.getInt(2), r.getString(3),
+                        r.getString(4), r.getInt(5)) : null;
+            }
+        }
+    }
+
     public static final class DocumentoResumen {
         public final int idDocumento;
         public final int idOrden;

@@ -16,7 +16,8 @@ public final class ErrorOrdenException extends IOException {
 
     private static String mensaje(int estado, String codigo) {
         if (estado == 401) { return "La sesión ya no es válida. Inicia sesión nuevamente."; }
-        if (estado == 403) { return "No tienes permiso para registrar órdenes."; }
+        if (estado == 403) { return "No tienes permiso para realizar esta operación."; }
+        if (estado == 404) { return "La orden o el documento no están disponibles. Actualiza la lista."; }
         if ("FIRMA_INVALIDA".equals(codigo) || "LLAVE_PUBLICA_NO_CONFIGURADA".equals(codigo)) {
             return "El servidor no aceptó la firma. Revisa la llave asignada al usuario.";
         }

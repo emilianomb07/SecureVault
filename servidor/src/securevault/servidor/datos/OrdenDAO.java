@@ -43,10 +43,10 @@ public final class OrdenDAO {
         }
     }
 
-    public List<OrdenRegistro> listarTodas(Connection conexion) throws SQLException {
+    public List<OrdenRegistro> listarPendientes(Connection conexion) throws SQLException {
         String sql = "SELECT " + COLUMNAS_ORDEN
                 + "FROM ordenes o JOIN usuarios u ON o.id_solicitante = u.id_usuario "
-                + "ORDER BY o.id_orden DESC";
+                + "WHERE o.estado = 'PENDIENTE' ORDER BY o.id_orden DESC";
         try (PreparedStatement consulta = conexion.prepareStatement(sql);
              ResultSet r = consulta.executeQuery()) {
             return leerLista(r);

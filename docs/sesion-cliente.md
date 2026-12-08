@@ -2,7 +2,8 @@
 
 El cliente integra login, MFA, menu por rol, carga local de llaves y cierre con
 revocacion. El registro de ordenes del operador se describe en `registro-orden.md`.
-Consulta, resolucion y auditoria se incorporaran en los siguientes incrementos.
+La consulta y apertura de respaldos se describen en `consulta-ordenes.md`.
+Resolucion y auditoria se incorporaran en los siguientes incrementos.
 
 ## Recorrido
 
@@ -18,7 +19,8 @@ Consulta, resolucion y auditoria se incorporaran en los siguientes incrementos.
 6. El acceso exitoso crea `modelo.pojo.Sesion` con los datos devueltos por el servidor.
    El menu muestra usuario y rol. Operador y autorizador tienen Cargar llaves;
    todos tienen Cerrar sesion. El operador tiene Nueva orden, habilitada despues
-   de cargar sus llaves. Las demas opciones de negocio se incorporaran con sus CU.
+   de cargar sus llaves. Operador y autorizador tienen Consultar ordenes, sin
+   requerir llaves de firma. Las demas opciones de negocio se incorporaran con sus CU.
 
 La red y la carga de archivos se ejecutan fuera del hilo JavaFX. Los botones de
 envio se deshabilitan durante la solicitud; cancelar MFA sigue disponible.

@@ -124,7 +124,7 @@ public final class ServicioOrdenes {
         try (Connection conexion = bd.obtenerConexion()) {
             registros = "OPERADOR".equals(sesion.rol)
                     ? ordenes.listarPorSolicitante(conexion, sesion.idUsuario)
-                    : ordenes.listarTodas(conexion);
+                    : ordenes.listarPendientes(conexion);
         }
         List<String> campos = new ArrayList<>();
         campos.add(b64(Integer.toString(registros.size())));
@@ -142,10 +142,11 @@ public final class ServicioOrdenes {
                 campos.add(b64(elemento));
             }
         }
+        registrarBitacora(sesion, "CONSULTA_ORDENES", "ORDENES", "EXITO", "LISTA_CONSULTADA");
         return Resultado.bytes(200, String.join("|", campos).getBytes(StandardCharsets.UTF_8));
     }
 
-    public Resultado obtenerDetalle(String[] campos) throws SQLException {
+    public Resultado obtenerDetalle(ServicioSesion.SesionActiva sesion, String[] campos) throws SQLException {
         if (campos.length != 2) {
             return Resultado.texto(400, "DATOS_INVALIDOS");
         }
@@ -164,7 +165,11 @@ public final class ServicioOrdenes {
         try (Connection conexion = bd.obtenerConexion()) {
             orden = ordenes.buscarPorId(conexion, idOrden);
             if (orden == null) {
-                return Resultado.texto(400, "ORDEN_NO_ENCONTRADA");
+                return Resultado.texto(404, "ORDEN_NO_ENCONTRADA");
+            }
+            if ("OPERADOR".equals(sesion.rol) && orden.idSolicitante != sesion.idUsuario) {
+                registrarBitacora(sesion, "CONSULTA_ORDEN", "ORDEN:" + idOrden, "RECHAZADO", "ORDEN_NO_AUTORIZADA");
+                return Resultado.texto(403, "ORDEN_NO_AUTORIZADA");
             }
             docs = documentos.listarResumenPorOrden(conexion, idOrden);
         }
@@ -193,10 +198,11 @@ public final class ServicioOrdenes {
                     Integer.toString(doc.tamano));
             salida.add(b64(elemento));
         }
+        registrarBitacora(sesion, "CONSULTA_ORDEN", "ORDEN:" + idOrden, "EXITO", "DETALLE_CONSULTADO");
         return Resultado.bytes(200, String.join("|", salida).getBytes(StandardCharsets.UTF_8));
     }
 
-    public Resultado obtenerDocumento(String[] campos) throws SQLException {
+    public Resultado obtenerDocumento(ServicioSesion.SesionActiva sesion, String[] campos) throws SQLException {
         if (campos.length != 2) {
             return Resultado.texto(400, "DATOS_INVALIDOS");
         }
@@ -212,14 +218,24 @@ public final class ServicioOrdenes {
 
         DocumentoDAO.DocumentoCompleto doc;
         try (Connection conexion = bd.obtenerConexion()) {
+            DocumentoDAO.DocumentoResumen resumen = documentos.buscarResumenPorId(conexion, idDocumento);
+            if (resumen == null) { return Resultado.texto(404, "DOCUMENTO_NO_ENCONTRADO"); }
+            OrdenDAO.OrdenRegistro orden = ordenes.buscarPorId(conexion, resumen.idOrden);
+            if (orden == null) { return Resultado.texto(404, "ORDEN_NO_ENCONTRADA"); }
+            if ("OPERADOR".equals(sesion.rol) && orden.idSolicitante != sesion.idUsuario) {
+                registrarBitacora(sesion, "CONSULTA_DOCUMENTO", "DOCUMENTO:" + idDocumento,
+                        "RECHAZADO", "ORDEN_NO_AUTORIZADA");
+                return Resultado.texto(403, "ORDEN_NO_AUTORIZADA");
+            }
             doc = documentos.buscarPorId(conexion, idDocumento);
         }
         if (doc == null) {
-            return Resultado.texto(400, "DOCUMENTO_NO_ENCONTRADO");
+            return Resultado.texto(404, "DOCUMENTO_NO_ENCONTRADO");
         }
         String respuesta = b64(doc.nombre)
                 + "|" + b64(doc.tipo)
                 + "|" + Base64.getEncoder().encodeToString(doc.contenido);
+        registrarBitacora(sesion, "CONSULTA_DOCUMENTO", "DOCUMENTO:" + idDocumento, "EXITO", "DOCUMENTO_CONSULTADO");
         return Resultado.bytes(200, respuesta.getBytes(StandardCharsets.UTF_8));
     }
 

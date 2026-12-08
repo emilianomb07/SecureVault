@@ -24,6 +24,12 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TableView;
 import securevault.cliente.modelo.pojo.OrdenRegistro;
+import securevault.cliente.modelo.pojo.OrdenResumen;
+import securevault.cliente.modelo.pojo.OrdenDetalle;
+import securevault.cliente.modelo.pojo.DocumentoResumen;
+import securevault.cliente.modelo.pojo.DocumentoDescargado;
+import securevault.cliente.utilidades.DocumentosTemporales;
+import java.util.List;
 import securevault.cliente.modelo.servicio.ServicioOrdenes;
 import securevault.cliente.modelo.servicio.ErrorOrdenException;
 import java.security.PrivateKey;
@@ -59,6 +65,8 @@ public final class InterfazSesionTest {
             probarRegistroDeOrden();
             probarRegistroSinPermiso();
             probarRegistroConSesionInvalida();
+            probarConsultaDetalleYDocumento();
+            probarConsultaTardiaY401();
             System.out.println("Pruebas de interfaz de sesion superadas: " + pruebas + ".");
         } finally { Platform.exit(); }
     }
@@ -249,6 +257,13 @@ public final class InterfazSesionTest {
         private volatile CountDownLatch espera = new CountDownLatch(0);
         private volatile int estado = 200;
         private volatile OrdenRegistro ultima;
+        private final AtomicInteger consultas = new AtomicInteger();
+        private final AtomicInteger descargas = new AtomicInteger();
+        private volatile CountDownLatch esperaConsulta = new CountDownLatch(0);
+        private volatile boolean falloConsulta;
+        private volatile int estadoConsulta = 200;
+        private volatile List<OrdenResumen> lista = Collections.singletonList(
+                new OrdenResumen(42, "operador01", "12.50", "Empresa | Norte", "PENDIENTE", 1800000000000L));
 
         @Override
         public int registrar(String token, String usuario, OrdenRegistro orden, PrivateKey privada) throws Exception {
@@ -259,6 +274,111 @@ public final class InterfazSesionTest {
             if (!espera.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo de prueba agotado."); }
             if (estado != 200) { throw new ErrorOrdenException(estado, "FIRMA_INVALIDA"); }
             return 42;
+        }
+
+        @Override
+        public List<OrdenResumen> consultar(String token) throws Exception {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("La consulta bloqueo JavaFX."); }
+            consultas.incrementAndGet();
+            if (!esperaConsulta.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo agotado."); }
+            if (falloConsulta) { throw new IOException("Sin conexion de prueba."); }
+            if (estadoConsulta != 200) { throw new ErrorOrdenException(estadoConsulta, "TOKEN_INVALIDO"); }
+            return lista;
+        }
+
+        @Override
+        public OrdenDetalle obtenerDetalle(String token, int id) {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("El detalle bloqueo JavaFX."); }
+            return new OrdenDetalle(lista.get(0), "Compra\nmensual",
+                    Collections.singletonList(new DocumentoResumen(7, "respaldo.pdf", "pdf", 8)));
+        }
+
+        @Override
+        public DocumentoDescargado obtenerDocumento(String token, DocumentoResumen documento) {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("La descarga bloqueo JavaFX."); }
+            descargas.incrementAndGet();
+            return new DocumentoDescargado(documento, "%PDF-1.4".getBytes(StandardCharsets.US_ASCII));
+        }
+    }
+
+    private static final class VisorControlado extends DocumentosTemporales {
+        private volatile Path abierto;
+        private volatile CountDownLatch espera = new CountDownLatch(0);
+        @Override
+        protected void abrirArchivo(Path archivo) throws IOException {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("El visor bloqueo JavaFX."); }
+            abierto = archivo;
+            try {
+                if (!espera.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo agotado."); }
+            } catch (InterruptedException ex) { Thread.currentThread().interrupt(); throw new IOException(ex); }
+        }
+    }
+
+    private static void probarConsultaDetalleYDocumento() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.acceder();
+            comprobar(fx(() -> !e.nodo("btnConsultarOrdenes").isDisabled()), "La consulta requiere indebidamente llaves.");
+            e.ordenes.esperaConsulta = new CountDownLatch(1);
+            fx(() -> { e.pulsar("btnConsultarOrdenes"); return null; });
+            esperar(() -> e.ordenes.consultas.get() == 1);
+            comprobar(fx(() -> e.nodo("btnActualizar").isDisabled()), "Se permitio actualizar dos veces.");
+            e.ordenes.esperaConsulta.countDown();
+            esperar(() -> fx(() -> ((TableView<?>) e.nodo("tvOrdenes")).getItems().size() == 1));
+            comprobar(fx(() -> e.nodo("btnDetalle").isDisabled()), "Se habilito detalle sin seleccion.");
+            fx(() -> {
+                ((TableView<?>) e.nodo("tvOrdenes")).getSelectionModel().select(0);
+                e.pulsar("btnDetalle");
+                return null;
+            });
+            esperar(() -> fx(() -> e.existe("tvRespaldos")));
+            comprobar(fx(() -> ((TextArea) e.nodo("taDetalle")).getText().contains("Empresa | Norte")),
+                    "El detalle perdio los datos consultados.");
+            e.visor.espera = new CountDownLatch(1);
+            fx(() -> {
+                ((TableView<?>) e.nodo("tvRespaldos")).getSelectionModel().select(0);
+                e.pulsar("btnAbrirDocumento"); e.pulsar("btnAbrirDocumento");
+                return null;
+            });
+            esperar(() -> e.visor.abierto != null);
+            Path archivo = e.visor.abierto;
+            comprobar(e.ordenes.descargas.get() == 1 && Files.exists(archivo)
+                    && archivo.getFileName().toString().endsWith(".pdf"), "No se descargo un respaldo temporal seguro.");
+            e.visor.espera.countDown();
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("Documento abierto")));
+            fx(() -> { e.pulsar("btnVolverLista"); return null; });
+            comprobar(fx(() -> ((TableView<?>) e.nodo("tvOrdenes")).getItems().size() == 1)
+                    && e.ordenes.consultas.get() == 1, "Volver perdio la lista o disparo una consulta inesperada.");
+            e.ordenes.falloConsulta = true;
+            fx(() -> { e.pulsar("btnActualizar"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("No se pudo")));
+            comprobar(fx(() -> ((TableView<?>) e.nodo("tvOrdenes")).getItems().size() == 1),
+                    "Una falla de conexion borro la ultima lista valida.");
+            e.ordenes.falloConsulta = false;
+            e.ordenes.lista = Collections.emptyList();
+            fx(() -> { e.pulsar("btnActualizar"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("No hay órdenes")));
+            fx(() -> { e.pulsar("btnVolverMenu"); e.pulsar("btnCerrarSesion"); return null; });
+            esperar(() -> e.servicio.cierres.get() == 1);
+            comprobar(!Files.exists(archivo), "Cerrar sesion no limpio el respaldo temporal.");
+        }
+    }
+
+    private static void probarConsultaTardiaY401() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.servicio.rol = "AUTORIZADOR";
+            e.acceder();
+            e.ordenes.esperaConsulta = new CountDownLatch(1);
+            fx(() -> { e.pulsar("btnConsultarOrdenes"); return null; });
+            esperar(() -> e.ordenes.consultas.get() == 1);
+            comprobar(fx(() -> e.texto("lbTitulo").equals("Órdenes pendientes")), "El autorizador no tiene su lista.");
+            fx(() -> { e.pulsar("btnVolverMenu"); return null; });
+            e.ordenes.esperaConsulta.countDown();
+            fx(() -> { e.pulsar("btnConsultarOrdenes"); return null; });
+            esperar(() -> fx(() -> e.existe("tvOrdenes") && ((TableView<?>) e.nodo("tvOrdenes")).getItems().size() == 1));
+            e.ordenes.estadoConsulta = 401;
+            fx(() -> { e.pulsar("btnActualizar"); return null; });
+            esperar(() -> fx(() -> e.existe("tfUsuario")));
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "La consulta con 401 conservo la sesion.");
         }
     }
 
@@ -353,6 +473,7 @@ public final class InterfazSesionTest {
         private final ServicioControlado servicio;
         private final SecureVaultCliente aplicacion;
         private final OrdenesControladas ordenes = new OrdenesControladas();
+        private final VisorControlado visor = new VisorControlado();
         private final Stage ventana;
 
         private Entorno() throws Exception {
@@ -366,7 +487,7 @@ public final class InterfazSesionTest {
                     + "\ntiempo.respuesta.ms=1000\ntrama.maximo.bytes=65536\nllave.publica.servidor.ruta=publica.key"
                     + "\nllave.privada.usuario.ruta=privada.key\n").getBytes(StandardCharsets.UTF_8));
             servicio = new ServicioControlado(Configuracion.cargar(archivo));
-            aplicacion = fx(() -> new SecureVaultCliente(servicio, ordenes));
+            aplicacion = fx(() -> new SecureVaultCliente(servicio, ordenes, visor));
             ventana = fx(() -> { Stage stage = new Stage(); stage.setX(-10000); aplicacion.start(stage); return stage; });
         }
 
@@ -426,6 +547,8 @@ public final class InterfazSesionTest {
             servicio.inicio.countDown();
             servicio.verificacion.countDown();
             ordenes.espera.countDown();
+            ordenes.esperaConsulta.countDown();
+            visor.espera.countDown();
             fx(() -> { ventana.close(); aplicacion.stop(); return null; });
             try (Stream<Path> archivos = Files.walk(temporal)) {
                 for (Path archivo : (Iterable<Path>) archivos.sorted(Comparator.reverseOrder())::iterator) { Files.delete(archivo); }

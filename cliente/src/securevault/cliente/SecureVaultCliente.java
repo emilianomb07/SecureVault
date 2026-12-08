@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.security.PrivateKey;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Collections;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -23,8 +24,14 @@ import securevault.cliente.controlador.FXMLInicioSesionController;
 import securevault.cliente.controlador.FXMLVerificacionMFAController;
 import securevault.cliente.controlador.FXMLMenuPrincipalController;
 import securevault.cliente.controlador.FXMLRegistrarOrdenController;
+import securevault.cliente.controlador.FXMLConsultarOrdenesController;
+import securevault.cliente.controlador.FXMLDetalleOrdenController;
 import securevault.cliente.modelo.pojo.DocumentoAdjunto;
 import securevault.cliente.modelo.pojo.OrdenRegistro;
+import securevault.cliente.modelo.pojo.OrdenResumen;
+import securevault.cliente.modelo.pojo.DocumentoResumen;
+import securevault.cliente.modelo.pojo.DocumentoDescargado;
+import securevault.cliente.utilidades.DocumentosTemporales;
 import securevault.cliente.modelo.servicio.ServicioOrdenes;
 import securevault.cliente.modelo.servicio.ErrorOrdenException;
 import securevault.cliente.modelo.pojo.Sesion;
@@ -38,6 +45,7 @@ public class SecureVaultCliente extends Application {
 
     private final ServicioSesion servicio;
     private final ServicioOrdenes servicioOrdenes;
+    private final DocumentosTemporales temporales;
     private final ExecutorService tareas = Executors.newSingleThreadExecutor();
     private final PauseTransition expiracion = new PauseTransition();
     private Stage ventana;
@@ -45,6 +53,9 @@ public class SecureVaultCliente extends Application {
     private FXMLVerificacionMFAController mfa;
     private FXMLMenuPrincipalController menu;
     private FXMLRegistrarOrdenController registro;
+    private FXMLConsultarOrdenesController consulta;
+    private FXMLDetalleOrdenController detalle;
+    private List<OrdenResumen> ultimasOrdenes = Collections.emptyList();
     private Sesion sesion;
     private LlavesLocales llaves;
     private String desafio;
@@ -56,8 +67,13 @@ public class SecureVaultCliente extends Application {
     public SecureVaultCliente(ServicioSesion servicio) { this(servicio, new ServicioOrdenes()); }
 
     public SecureVaultCliente(ServicioSesion servicio, ServicioOrdenes servicioOrdenes) {
+        this(servicio, servicioOrdenes, new DocumentosTemporales());
+    }
+
+    public SecureVaultCliente(ServicioSesion servicio, ServicioOrdenes servicioOrdenes, DocumentosTemporales temporales) {
         this.servicio = servicio;
         this.servicioOrdenes = servicioOrdenes;
+        this.temporales = temporales;
     }
 
     @Override
@@ -80,6 +96,7 @@ public class SecureVaultCliente extends Application {
         mfa = null;
         menu = null;
         if (registro != null) { registro.limpiar(); registro = null; }
+        limpiarConsultas();
         mostrar(vista, "Iniciar sesión", 480, 500);
     }
 
@@ -201,7 +218,8 @@ public class SecureVaultCliente extends Application {
         menu.mostrarEstado(mensaje.isEmpty() && llaves == null && "OPERADOR".equals(sesion.getRol())
                 ? "Carga tus llaves para registrar una orden." : mensaje);
         mfa = null;
-        mostrar(vista, "Menú principal", 400, 440);
+        limpiarConsultas();
+        mostrar(vista, "Menú principal", 460, 500);
     }
 
     private boolean puedeRegistrar() {
@@ -274,11 +292,114 @@ public class SecureVaultCliente extends Application {
         catch (IOException ex) { registro.mostrarEstado("No se pudo abrir el menú."); }
     }
 
+    private boolean puedeConsultar() {
+        return sesion != null && sesion.estaVigente()
+                && ("OPERADOR".equals(sesion.getRol()) || "AUTORIZADOR".equals(sesion.getRol()));
+    }
+
+    public void abrirConsulta() {
+        if (!puedeConsultar()) { return; }
+        try { mostrarConsulta(); actualizarOrdenes(); }
+        catch (IOException ex) { menu.mostrarEstado("No se pudo abrir la consulta de órdenes."); }
+    }
+
+    private void mostrarConsulta() throws IOException {
+        FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLConsultarOrdenes.fxml"));
+        Parent vista = cargador.load();
+        versionVista++;
+        if (detalle != null) { detalle.limpiar(); detalle = null; }
+        consulta = cargador.getController();
+        consulta.configurar(this, sesion.getRol(), ultimasOrdenes);
+        mostrar(vista, "Consultar órdenes", 900, 560, 480);
+    }
+
+    public void actualizarOrdenes() {
+        if (!puedeConsultar() || consulta == null) { return; }
+        FXMLConsultarOrdenesController actual = consulta;
+        actual.establecerOcupado("Consultando órdenes...");
+        String token = sesion.getToken();
+        long version = versionVista;
+        ejecutar(() -> cerrada || version != versionVista ? null : servicioOrdenes.consultar(token), lista -> {
+            ultimasOrdenes = lista;
+            actual.mostrarOrdenes(lista);
+        }, ex -> errorConsulta(ex, actual::mostrarEstado), lista -> { });
+    }
+
+    public void abrirDetalle(OrdenResumen orden) {
+        if (!puedeConsultar() || consulta == null || orden == null) { return; }
+        FXMLConsultarOrdenesController actual = consulta;
+        actual.establecerOcupado("Consultando detalle...");
+        String token = sesion.getToken();
+        long version = versionVista;
+        ejecutar(() -> cerrada || version != versionVista ? null : servicioOrdenes.obtenerDetalle(token, orden.getId()), datos -> {
+            try {
+                FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLDetalleOrden.fxml"));
+                Parent vista = cargador.load();
+                versionVista++;
+                detalle = cargador.getController();
+                detalle.configurar(this, datos);
+                actual.mostrarEstado("");
+                mostrar(vista, "Detalle de orden", 760, 620, 560);
+            } catch (IOException ex) { actual.mostrarEstado("No se pudo abrir el detalle de la orden."); }
+        }, ex -> errorConsulta(ex, actual::mostrarEstado), datos -> { });
+    }
+
+    public void abrirDocumento(DocumentoResumen documento) {
+        if (!puedeConsultar() || detalle == null || documento == null) { return; }
+        FXMLDetalleOrdenController actual = detalle;
+        actual.establecerOcupado("Descargando documento...");
+        String token = sesion.getToken();
+        long version = versionVista;
+        ejecutar(() -> {
+            if (cerrada || version != versionVista) { return null; }
+            DocumentoDescargado descargado = servicioOrdenes.obtenerDocumento(token, documento);
+            if (cerrada || version != versionVista) { return null; }
+            temporales.abrir(descargado);
+            return Boolean.TRUE;
+        }, resultado -> actual.mostrarEstado("Documento abierto en el visor del equipo."), ex -> {
+            if (ex instanceof ErrorOrdenException || ex instanceof ErrorProxyException) { errorConsulta(ex, actual::mostrarEstado); }
+            else { actual.mostrarEstado("No se pudo descargar o abrir el documento. Revisa la conexión y el visor disponible."); }
+        }, resultado -> { });
+    }
+
+    public void volverConsulta() {
+        if (!puedeConsultar()) { limpiarSesion(); volverAlInicio("La sesión expiró. Inicia sesión nuevamente."); return; }
+        try { mostrarConsulta(); }
+        catch (IOException ex) { detalle.mostrarEstado("No se pudo abrir la lista."); }
+    }
+
+    public void volverMenu() {
+        if (sesion == null || !sesion.estaVigente()) {
+            limpiarSesion(); volverAlInicio("La sesión expiró. Inicia sesión nuevamente."); return;
+        }
+        try { mostrarMenu(""); }
+        catch (IOException ex) { consulta.mostrarEstado("No se pudo abrir el menú."); }
+    }
+
+    private void errorConsulta(Exception ex, Consumer<String> mostrarError) {
+        if (ex instanceof ErrorOrdenException && ((ErrorOrdenException) ex).getEstado() == 401) {
+            limpiarSesion(); volverAlInicio(ex.getMessage());
+        } else if (ex instanceof ErrorOrdenException || ex instanceof ErrorProxyException) {
+            mostrarError.accept(ex instanceof ErrorOrdenException ? ex.getMessage() : mensaje(ex));
+        } else { mostrarError.accept("No se pudo completar la consulta. Revisa la conexión e intenta nuevamente."); }
+    }
+
+    private void limpiarConsultas() {
+        if (consulta != null) { consulta.limpiar(); consulta = null; }
+        if (detalle != null) { detalle.limpiar(); detalle = null; }
+        ultimasOrdenes = Collections.emptyList();
+    }
+
     private void limpiarSesion() {
         expiracion.stop();
         if (llaves != null) { llaves.close(); llaves = null; }
         if (sesion != null) { sesion.close(); sesion = null; }
         if (registro != null) { registro.limpiar(); }
+        limpiarConsultas();
+        tareas.execute(() -> {
+            try { temporales.close(); }
+            catch (IOException ex) { System.err.println("No se pudieron eliminar todos los respaldos temporales."); }
+        });
     }
 
     private void volverAlInicio(String mensaje) {

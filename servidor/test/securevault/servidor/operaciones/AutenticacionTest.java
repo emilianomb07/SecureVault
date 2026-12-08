@@ -79,6 +79,7 @@ public final class AutenticacionTest {
             probarConcurrencia(e);
             probarFalloCorreo(e);
             probarRegistroOrden(e);
+            probarConsultaOrdenes(e);
             probarBitacora(e);
             probarFalloBitacora(e);
             probarSesionClienteYCierre(e);
@@ -406,6 +407,107 @@ public final class AutenticacionTest {
         sesion.close();
         comprobar(sesion.getToken() == null && sesion.getUsername() == null && !sesion.estaVigente(),
                 "El descarte no limpio los datos locales.");
+    }
+
+    private static void probarConsultaOrdenes(Entorno e) throws Exception {
+        securevault.cliente.configuracion.Configuracion config = securevault.cliente.configuracion.Configuracion.cargar(
+                e.temporal.resolve("cliente.properties.local"));
+        securevault.cliente.modelo.servicio.ServicioSesion acceso = new securevault.cliente.modelo.servicio.ServicioSesion(config);
+        securevault.cliente.modelo.servicio.ServicioOrdenes cliente = new securevault.cliente.modelo.servicio.ServicioOrdenes(config);
+        String referencia = acceso.iniciar(e.username, new securevault.cliente.seguridad.SecretoTemporal(e.contrasena));
+        securevault.cliente.modelo.pojo.Sesion operador = acceso.verificar(referencia,
+                new securevault.cliente.seguridad.SecretoTemporal(e.correo.codigo));
+        int otroUsuario = 0;
+        try {
+            java.util.List<securevault.cliente.modelo.pojo.OrdenResumen> lista = cliente.consultar(operador.getToken());
+            comprobar(lista.size() == 1 && lista.get(0).getSolicitante().equals(e.username), "No se filtraron las ordenes propias.");
+            int propia = lista.get(0).getId();
+            securevault.cliente.modelo.pojo.OrdenDetalle detalle = cliente.obtenerDetalle(operador.getToken(), propia);
+            comprobar(detalle.getResumen().getBeneficiario().equals("Proveedor | Norte")
+                    && detalle.getDescripcion().equals("Compra\nmensual") && detalle.getDocumentos().size() == 1,
+                    "El detalle real no coincide con la orden registrada.");
+            securevault.cliente.modelo.pojo.DocumentoDescargado documento = cliente.obtenerDocumento(
+                    operador.getToken(), detalle.getDocumentos().get(0));
+            comprobar(Arrays.equals(documento.getContenido(), "%PDF-1.4 prueba".getBytes(StandardCharsets.US_ASCII)),
+                    "El respaldo real no coincide.");
+            int ajena;
+            int respaldoAjeno;
+            try (Connection c = e.admin()) {
+                try (PreparedStatement q = c.prepareStatement("INSERT INTO usuarios (nombre, apellido_paterno, username, "
+                        + "password_hash, password_salt, correo, id_rol) SELECT 'Otro', 'Operador', ?, password_hash, "
+                        + "password_salt, ?, 1 FROM usuarios WHERE id_usuario = ?", Statement.RETURN_GENERATED_KEYS)) {
+                    q.setString(1, e.username + "_otro"); q.setString(2, e.username + "_otro@example.invalid"); q.setInt(3, e.idUsuario);
+                    q.executeUpdate();
+                    try (ResultSet r = q.getGeneratedKeys()) { r.next(); otroUsuario = r.getInt(1); }
+                }
+                try (PreparedStatement q = c.prepareStatement("INSERT INTO ordenes (id_solicitante, monto_cifrado, "
+                        + "beneficiario_cifrado, descripcion, fecha_registro, firma_solicitante, estado) SELECT ?, monto_cifrado, "
+                        + "beneficiario_cifrado, descripcion, fecha_registro, firma_solicitante, 'PENDIENTE' FROM ordenes "
+                        + "WHERE id_orden = ?", Statement.RETURN_GENERATED_KEYS)) {
+                    q.setInt(1, otroUsuario); q.setInt(2, propia); q.executeUpdate();
+                    try (ResultSet r = q.getGeneratedKeys()) { r.next(); ajena = r.getInt(1); }
+                }
+                try (PreparedStatement q = c.prepareStatement("INSERT INTO documentos (id_orden, nombre, tipo, tamano, contenido) "
+                        + "SELECT ?, nombre, tipo, tamano, contenido FROM documentos WHERE id_orden = ?", Statement.RETURN_GENERATED_KEYS)) {
+                    q.setInt(1, ajena); q.setInt(2, propia); q.executeUpdate();
+                    try (ResultSet r = q.getGeneratedKeys()) { r.next(); respaldoAjeno = r.getInt(1); }
+                }
+            }
+            comprobar(cliente.consultar(operador.getToken()).size() == 1, "El operador recibio ordenes ajenas.");
+            try { cliente.obtenerDetalle(operador.getToken(), ajena); throw new AssertionError("Se filtro el detalle ajeno."); }
+            catch (securevault.cliente.modelo.servicio.ErrorOrdenException ex) { comprobar(ex.getEstado() == 403, "No se denego detalle ajeno."); }
+            securevault.cliente.modelo.pojo.DocumentoResumen resumenAjeno = new securevault.cliente.modelo.pojo.DocumentoResumen(
+                    respaldoAjeno, documento.getResumen().getNombre(), "pdf", documento.getContenido().length);
+            try { cliente.obtenerDocumento(operador.getToken(), resumenAjeno); throw new AssertionError("Se filtro un respaldo ajeno."); }
+            catch (securevault.cliente.modelo.servicio.ErrorOrdenException ex) { comprobar(ex.getEstado() == 403, "No se denego respaldo ajeno."); }
+            cambiarRol(e, 2);
+            String referenciaAutorizador = acceso.iniciar(e.username, new securevault.cliente.seguridad.SecretoTemporal(e.contrasena));
+            securevault.cliente.modelo.pojo.Sesion autorizador = acceso.verificar(referenciaAutorizador,
+                    new securevault.cliente.seguridad.SecretoTemporal(e.correo.codigo));
+            try {
+                comprobar(cliente.consultar(autorizador.getToken()).size() == 2, "El autorizador no recibio las pendientes.");
+                comprobar(cliente.obtenerDetalle(autorizador.getToken(), ajena).getResumen().getId() == ajena,
+                        "El autorizador no pudo revisar la orden.");
+                comprobar(cliente.obtenerDocumento(autorizador.getToken(), resumenAjeno).getContenido().length > 0,
+                        "El autorizador no pudo revisar los respaldos.");
+                try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("UPDATE ordenes SET estado = 'RECHAZADA' WHERE id_orden = ?")) {
+                    q.setInt(1, ajena); q.executeUpdate();
+                }
+                java.util.List<securevault.cliente.modelo.pojo.OrdenResumen> pendientes = cliente.consultar(autorizador.getToken());
+                comprobar(pendientes.size() == 1 && pendientes.get(0).getEstado().equals("PENDIENTE"),
+                        "El autorizador recibio una orden resuelta.");
+            } finally { acceso.cerrar(autorizador.getToken()); autorizador.close(); }
+            cambiarRol(e, 3);
+            String referenciaAuditor = acceso.iniciar(e.username, new securevault.cliente.seguridad.SecretoTemporal(e.contrasena));
+            securevault.cliente.modelo.pojo.Sesion auditor = acceso.verificar(referenciaAuditor,
+                    new securevault.cliente.seguridad.SecretoTemporal(e.correo.codigo));
+            try {
+                try { cliente.consultar(auditor.getToken()); throw new AssertionError("El auditor consulto ordenes."); }
+                catch (securevault.cliente.modelo.servicio.ErrorOrdenException ex) { comprobar(ex.getEstado() == 403, "No se denego el rol auditor."); }
+            } finally { acceso.cerrar(auditor.getToken()); auditor.close(); }
+            acceso.cerrar(operador.getToken());
+            try { cliente.consultar(operador.getToken()); throw new AssertionError("Se consulto con un token revocado."); }
+            catch (securevault.cliente.modelo.servicio.ErrorOrdenException ex) { comprobar(ex.getEstado() == 401, "No se denego la sesion revocada."); }
+        } finally {
+            operador.close();
+            cambiarRol(e, 1);
+            if (otroUsuario > 0) {
+                try (Connection c = e.admin(); PreparedStatement documentos = c.prepareStatement(
+                        "DELETE d FROM documentos d JOIN ordenes o ON d.id_orden=o.id_orden WHERE o.id_solicitante=?");
+                     PreparedStatement ordenes = c.prepareStatement("DELETE FROM ordenes WHERE id_solicitante=?");
+                     PreparedStatement usuario = c.prepareStatement("DELETE FROM usuarios WHERE id_usuario=?")) {
+                    documentos.setInt(1, otroUsuario); documentos.executeUpdate();
+                    ordenes.setInt(1, otroUsuario); ordenes.executeUpdate();
+                    usuario.setInt(1, otroUsuario); usuario.executeUpdate();
+                }
+            }
+        }
+    }
+
+    private static void cambiarRol(Entorno e, int rol) throws Exception {
+        try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("UPDATE usuarios SET id_rol=? WHERE id_usuario=?")) {
+            q.setInt(1, rol); q.setInt(2, e.idUsuario); q.executeUpdate();
+        }
     }
 
     private static void probarRollbackCierre(Entorno e) throws Exception {
