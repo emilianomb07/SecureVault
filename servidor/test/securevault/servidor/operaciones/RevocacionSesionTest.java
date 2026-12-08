@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
 import securevault.servidor.dominio.Usuario;
+import securevault.servidor.protocolo.DatosSesion;
 import securevault.servidor.protocolo.Mensaje;
 import securevault.servidor.seguridad.JwtUtil;
 
@@ -21,11 +22,25 @@ public final class RevocacionSesionTest {
         Usuario operador = new Usuario(1, "operador01", "op@correo.com", "OPERADOR", "h", "s");
 
         pruebaEmitirYVerificarAcceso(jwt, operador);
+        pruebaCodificarYLeerAccesoConPipe(jwt, operador);
         pruebaRechazaDesafioComoAcceso(jwt, operador);
         pruebaRechazaFirmaAlterada(jwt, operador);
         pruebaDespachadorRechazaTokenVacioYExcesivo();
 
-        System.out.println("Pruebas de cierre de sesion y autorizacion superadas: 4.");
+        System.out.println("Pruebas de cierre de sesion y autorizacion superadas: 5.");
+    }
+
+    private static void pruebaCodificarYLeerAccesoConPipe(JwtUtil jwt, Usuario operador) throws Exception {
+        String token = jwt.emitirAcceso(operador, 4);
+        long exp = jwt.verificarAcceso(token).getExpiresAt().getTime();
+        byte[] codificado = DatosSesion.codificarAcceso(token, operador.getId(), operador.getUsername(), operador.getRol(), exp);
+        String texto = new String(codificado, StandardCharsets.UTF_8);
+        comprobar(texto.split("\\|", -1).length == 5, "DatosSesion.codificarAcceso debe usar 5 campos separados por |");
+        DatosSesion.Acceso acceso = DatosSesion.leerAcceso(codificado);
+        comprobar(token.equals(acceso.token), "El token decodificado debe coincidir");
+        comprobar(acceso.usuario == 1 && "operador01".equals(acceso.username)
+                && "OPERADOR".equals(acceso.rol) && acceso.expiracion == exp,
+                "Los campos de Acceso deben coincidir");
     }
 
     private static void pruebaEmitirYVerificarAcceso(JwtUtil jwt, Usuario operador) {

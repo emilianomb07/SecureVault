@@ -11,6 +11,7 @@ import java.security.interfaces.RSAKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
+import java.util.Base64;
 
 public final class Llaves {
 
@@ -19,6 +20,20 @@ public final class Llaves {
 
     public static PublicKey cargarPublica(Path ruta) throws IOException, GeneralSecurityException {
         byte[] datos = leer(ruta);
+        try {
+            PublicKey llave = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(datos));
+            validar((RSAKey) llave);
+            return llave;
+        } finally {
+            Arrays.fill(datos, (byte) 0);
+        }
+    }
+
+    public static PublicKey publicaDesdeBase64(String base64) throws GeneralSecurityException {
+        if (base64 == null || base64.trim().isEmpty()) {
+            throw new IllegalArgumentException("La llave publica en Base64 es obligatoria.");
+        }
+        byte[] datos = Base64.getDecoder().decode(base64.trim());
         try {
             PublicKey llave = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(datos));
             validar((RSAKey) llave);

@@ -6,6 +6,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.Arrays;
+import java.util.Base64;
 import securevault.servidor.configuracion.Configuracion;
 import securevault.servidor.correo.EnviadorCorreo;
 import securevault.servidor.datos.ConexionBD;
@@ -18,6 +19,7 @@ public final class Despachador {
 
     private final Configuracion configuracion;
     private volatile ServicioSesion sesiones;
+    private volatile ServicioOrdenes ordenes;
 
     public Despachador(Configuracion configuracion, ServicioSesion sesiones) {
         this.configuracion = configuracion;
@@ -32,20 +34,28 @@ public final class Despachador {
         return sesiones;
     }
 
+    private synchronized ServicioOrdenes ordenes() {
+        if (ordenes == null) {
+            ordenes = new ServicioOrdenes(configuracion, ConexionBD.obtenerInstancia(configuracion),
+                    new EnviadorCorreo(configuracion));
+        }
+        return ordenes;
+    }
+
     public Mensaje atender(Mensaje solicitud) {
         if (solicitud.getEstado() != 0) {
             return solicitud.responder(400, new byte[0]);
         }
-        if ("COMPROBAR_CONEXION".equals(solicitud.getOperacion())) {
+        String op = solicitud.getOperacion();
+        if ("COMPROBAR_CONEXION".equals(op)) {
             if (solicitud.getDatos().length != 0) {
                 return solicitud.responder(400, new byte[0]);
             }
             return solicitud.responder(200, "DISPONIBLE".getBytes(StandardCharsets.UTF_8));
         }
-        if ("INICIAR_SESION".equals(solicitud.getOperacion())
-                || "VERIFICAR_MFA".equals(solicitud.getOperacion())) {
+        if ("INICIAR_SESION".equals(op) || "VERIFICAR_MFA".equals(op)) {
             byte[] contenido = solicitud.getDatos();
-            boolean mfa = "VERIFICAR_MFA".equals(solicitud.getOperacion());
+            boolean mfa = "VERIFICAR_MFA".equals(op);
             try (DatosSesion datos = DatosSesion.leer(contenido, mfa)) {
                 ServicioSesion.Resultado resultado = mfa
                         ? sesiones().verificar(datos.getReferencia(), datos.getSecreto())
@@ -64,7 +74,7 @@ public final class Despachador {
                 Arrays.fill(contenido, (byte) 0);
             }
         }
-        if ("CERRAR_SESION".equals(solicitud.getOperacion())) {
+        if ("CERRAR_SESION".equals(op)) {
             byte[] contenido = solicitud.getDatos();
             try {
                 String token = leerTokenPlano(contenido);
@@ -78,7 +88,73 @@ public final class Despachador {
                 Arrays.fill(contenido, (byte) 0);
             }
         }
+        if ("REGISTRAR_ORDEN".equals(op)
+                || "CONSULTAR_ORDENES".equals(op)
+                || "OBTENER_DETALLE".equals(op)
+                || "OBTENER_DOCUMENTO".equals(op)
+                || "SOLICITAR_CODIGO_RESOLUCION".equals(op)
+                || "RESOLVER_ORDEN".equals(op)) {
+            return atenderOrden(solicitud, op);
+        }
         return solicitud.responder(404, new byte[0]);
+    }
+
+    private Mensaje atenderOrden(Mensaje solicitud, String op) {
+        byte[] contenido = solicitud.getDatos();
+        try {
+            String texto = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(contenido)).toString();
+            String[] campos = texto.split("\\|", -1);
+            if (campos.length == 0 || campos[0].isEmpty()) {
+                return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+            }
+            String token = new String(Base64.getDecoder().decode(campos[0]), StandardCharsets.UTF_8);
+            String[] roles = rolesParaOrden(op);
+            Autorizacion auth = autorizar(token, roles);
+            if (!auth.esValida()) {
+                return solicitud.responder(auth.estadoError,
+                        auth.codigoError.getBytes(StandardCharsets.UTF_8));
+            }
+            ServicioOrdenes.Resultado res = ejecutarOrden(op, auth.sesion, campos);
+            return solicitud.responder(res.estado, res.datos);
+        } catch (CharacterCodingException | IllegalArgumentException ex) {
+            return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+        } catch (SQLException | IllegalStateException ex) {
+            return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
+        } finally {
+            Arrays.fill(contenido, (byte) 0);
+        }
+    }
+
+    private ServicioOrdenes.Resultado ejecutarOrden(
+            String op,
+            ServicioSesion.SesionActiva sesion,
+            String[] campos) throws SQLException {
+        if ("REGISTRAR_ORDEN".equals(op)) {
+            return ordenes().registrarOrden(sesion, campos);
+        }
+        if ("CONSULTAR_ORDENES".equals(op)) {
+            return ordenes().consultarOrdenes(sesion);
+        }
+        if ("OBTENER_DETALLE".equals(op)) {
+            return ordenes().obtenerDetalle(campos);
+        }
+        if ("OBTENER_DOCUMENTO".equals(op)) {
+            return ordenes().obtenerDocumento(campos);
+        }
+        if ("SOLICITAR_CODIGO_RESOLUCION".equals(op)) {
+            return ordenes().solicitarCodigoResolucion(sesion, campos);
+        }
+        return ordenes().resolverOrden(sesion, campos);
+    }
+
+    private static String[] rolesParaOrden(String op) {
+        if ("REGISTRAR_ORDEN".equals(op)) {
+            return new String[] {"OPERADOR"};
+        }
+        if ("CONSULTAR_ORDENES".equals(op)) {
+            return new String[] {"OPERADOR", "AUTORIZADOR"};
+        }
+        return new String[] {"AUTORIZADOR"};
     }
 
     Autorizacion autorizar(String token, String... rolesPermitidos) throws SQLException {

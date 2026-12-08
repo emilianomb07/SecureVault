@@ -35,10 +35,15 @@ public final class Bitacora {
 
     public void registrar(Connection conexion, Integer usuario, String actor,
             String accion, String resultado, String detalle) throws SQLException {
+        registrar(conexion, usuario, actor, accion, "SESION", resultado, detalle);
+    }
+
+    public void registrar(Connection conexion, Integer usuario, String actor,
+            String accion, String recurso, String resultado, String detalle) throws SQLException {
         String fecha = Instant.now().toString();
         String anterior = dao.ultimoHash(conexion);
-        String actual = calcularHash(fecha, usuario, actor, accion, "SESION", resultado, detalle, anterior);
-        dao.insertar(conexion, fecha, usuario, actor, accion, resultado, detalle, anterior, actual);
+        String actual = calcularHash(fecha, usuario, actor, accion, recurso, resultado, detalle, anterior);
+        dao.insertar(conexion, fecha, usuario, actor, accion, recurso, resultado, detalle, anterior, actual);
     }
 
     public static String calcularHash(String fecha, Integer usuario, String actor, String accion,

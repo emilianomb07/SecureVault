@@ -17,6 +17,12 @@ public final class BitacoraDAO {
 
     public void insertar(Connection conexion, String fecha, Integer usuario, String actor,
             String accion, String resultado, String detalle, String anterior, String actual) throws SQLException {
+        insertar(conexion, fecha, usuario, actor, accion, "SESION", resultado, detalle, anterior, actual);
+    }
+
+    public void insertar(Connection conexion, String fecha, Integer usuario, String actor,
+            String accion, String recurso, String resultado, String detalle, String anterior, String actual)
+            throws SQLException {
         String sql = "INSERT INTO bitacora_seguridad (fecha_evento, id_usuario, username_actor, "
                 + "accion, recurso, resultado, detalle, hash_anterior, hash_actual) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement consulta = conexion.prepareStatement(sql)) {
@@ -24,7 +30,7 @@ public final class BitacoraDAO {
             consulta.setObject(2, usuario);
             consulta.setString(3, actor);
             consulta.setString(4, accion);
-            consulta.setString(5, "SESION");
+            consulta.setString(5, recurso);
             consulta.setString(6, resultado);
             consulta.setString(7, detalle);
             consulta.setString(8, anterior);

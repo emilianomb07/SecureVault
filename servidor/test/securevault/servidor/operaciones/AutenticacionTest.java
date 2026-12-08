@@ -321,13 +321,13 @@ public final class AutenticacionTest {
         try { llaves.getPrivada(); throw new AssertionError("Se conservaron llaves despues del descarte."); }
         catch (IllegalStateException ex) { pruebas++; }
         String token = sesion.getToken();
-        DecodedJWT jwt = e.servicio.validarAcceso(token);
+        ServicioSesion.SesionActiva acceso = e.servicio.validarAcceso(token);
         cliente.cerrar(token);
         cliente.cerrar(token);
         try { e.servicio.validarAcceso(token); throw new AssertionError("Se acepto un token revocado."); }
         catch (SecurityException ex) { pruebas++; }
         try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("SELECT COUNT(*) FROM tokens_revocados WHERE jti = ?")) {
-            q.setString(1, jwt.getId());
+            q.setString(1, acceso.jti);
             try (ResultSet r = q.executeQuery()) { r.next(); comprobar(r.getInt(1) == 1, "La revocacion esta duplicada o ausente."); }
         }
         try (Mensaje r = e.enviar("CERRAR_SESION", desafio.getBytes(StandardCharsets.UTF_8))) {

@@ -132,34 +132,47 @@ public final class DatosSesion implements AutoCloseable {
     }
 
     public static byte[] codificarAcceso(String token, int usuario, String username, String rol, long expiracion) {
-        byte[] t = token.getBytes(StandardCharsets.UTF_8);
-        byte[] n = username.getBytes(StandardCharsets.UTF_8);
-        byte[] r = rol.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buffer = ByteBuffer.allocate(24 + t.length + n.length + r.length);
-        buffer.putInt(t.length).put(t).putInt(usuario).putInt(n.length).put(n);
-        buffer.putInt(r.length).put(r).putLong(expiracion);
-        return buffer.array();
+        if (token == null || token.isEmpty() || usuario <= 0 || username == null || username.isEmpty()
+                || rol == null || rol.isEmpty() || expiracion <= 0) {
+            throw new IllegalArgumentException("Datos de acceso invalidos.");
+        }
+        String cadena = Base64.getEncoder().encodeToString(token.getBytes(StandardCharsets.UTF_8))
+                + "|" + Base64.getEncoder().encodeToString(Integer.toString(usuario).getBytes(StandardCharsets.UTF_8))
+                + "|" + Base64.getEncoder().encodeToString(username.getBytes(StandardCharsets.UTF_8))
+                + "|" + Base64.getEncoder().encodeToString(rol.getBytes(StandardCharsets.UTF_8))
+                + "|" + Base64.getEncoder().encodeToString(Long.toString(expiracion).getBytes(StandardCharsets.UTF_8));
+        return cadena.getBytes(StandardCharsets.UTF_8);
     }
 
     public static Acceso leerAcceso(byte[] contenido) throws IOException {
-        try (DataInputStream entrada = new DataInputStream(new ByteArrayInputStream(contenido))) {
-            String token = texto(entrada, 4096);
-            int usuario = entrada.readInt();
-            String username = texto(entrada, 200);
-            String rol = texto(entrada, 32);
-            long expiracion = entrada.readLong();
+        if (contenido == null || contenido.length == 0) {
+            throw new IOException("Datos de acceso invalidos.");
+        }
+        int[] pipes = Mensaje.buscarSeparadores(contenido, 4);
+        try {
+            String token = decodificarCampo(contenido, 0, pipes[0], 4096);
+            int usuario = Integer.parseInt(decodificarCampo(contenido, pipes[0] + 1, pipes[1], 16));
+            String username = decodificarCampo(contenido, pipes[1] + 1, pipes[2], 200);
+            String rol = decodificarCampo(contenido, pipes[2] + 1, pipes[3], 32);
+            long expiracion = Long.parseLong(decodificarCampo(contenido, pipes[3] + 1, contenido.length, 32));
             if (token.isEmpty() || usuario <= 0 || username.isEmpty() || username.length() > 50
                     || !("OPERADOR".equals(rol) || "AUTORIZADOR".equals(rol) || "AUDITOR".equals(rol))
-                    || expiracion <= 0 || entrada.available() != 0) {
+                    || expiracion <= 0) {
                 throw new IOException("Datos de acceso invalidos.");
             }
             return new Acceso(token, usuario, username, rol, expiracion);
+        } catch (IllegalArgumentException ex) {
+            throw new IOException("Datos de acceso invalidos.", ex);
         }
     }
 
-    private static String texto(DataInputStream entrada, int maximo) throws IOException {
-        return StandardCharsets.UTF_8.newDecoder().decode(
-                ByteBuffer.wrap(Mensaje.leerCampo(entrada, maximo))).toString();
+    private static String decodificarCampo(byte[] contenido, int inicio, int fin, int maximo) throws IOException {
+        byte[] base64 = Arrays.copyOfRange(contenido, inicio, fin);
+        byte[] bytes = Base64.getDecoder().decode(base64);
+        if (bytes.length > maximo) {
+            throw new IOException("Campo de acceso demasiado grande.");
+        }
+        return Mensaje.textoEstricto(bytes, 0, bytes.length);
     }
 
     public static final class Acceso {
