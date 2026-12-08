@@ -150,8 +150,10 @@ public final class AutenticacionTest {
             try (Sesion sesion = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo))) {
                 try { cliente.consultar(sesion.getToken()); throw new AssertionError("Un rol ajeno consulto la bitacora."); }
                 catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 403, "No se comprobo el rol en el servidor."); }
+                comprobarUltimoEvento(e, e.idUsuario, e.username, "ACCESO_RECHAZADO", "OPERACION:CONSULTAR_BITACORA", "RECHAZADO", "ROL_NO_AUTORIZADO");
                 try { cliente.validar(sesion.getToken()); throw new AssertionError("Un rol ajeno ejecuto auditoria."); }
                 catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 403, "No se comprobo el rol al validar."); }
+                comprobarUltimoEvento(e, e.idUsuario, e.username, "ACCESO_RECHAZADO", "OPERACION:VALIDAR_BITACORA", "RECHAZADO", "ROL_NO_AUTORIZADO");
                 acceso.cerrar(sesion.getToken());
             }
         }
@@ -165,38 +167,42 @@ public final class AutenticacionTest {
                 return null;
             });
             java.util.List<RegistroBitacora> registros = cliente.consultar(auditor.getToken());
+            comprobarUltimoEvento(e, e.idUsuario, e.username, "CONSULTA_BITACORA", "BITACORA", "EXITO", "REGISTROS:" + registros.size());
             int leidos = 0;
             long ultimo = 0;
-            try (Connection c = e.admin(); Statement q = c.createStatement();
-                 ResultSet r = q.executeQuery("SELECT * FROM bitacora_seguridad ORDER BY id_evento ASC")) {
-                while (r.next()) {
-                    RegistroBitacora registro = registros.get(leidos++);
-                    int usuario = r.getInt("id_usuario");
-                    Integer idUsuario = r.wasNull() ? null : usuario;
-                    if (registro.getIdEvento() <= ultimo || registro.getIdEvento() != r.getLong("id_evento")
-                            || !java.util.Objects.equals(registro.getIdUsuario(), idUsuario)
-                            || !registro.getFechaEvento().equals(r.getString("fecha_evento"))
-                            || !registro.getUsernameActor().equals(r.getString("username_actor"))
-                            || !registro.getAccion().equals(r.getString("accion"))
-                            || !registro.getRecurso().equals(r.getString("recurso"))
-                            || !registro.getResultado().equals(r.getString("resultado"))
-                            || !registro.getDetalle().equals(r.getString("detalle"))
-                            || !registro.getHashAnterior().equals(r.getString("hash_anterior"))
-                            || !registro.getHashActual().equals(r.getString("hash_actual"))) {
-                        throw new AssertionError("La consulta no coincide con todos los datos almacenados.");
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                    "SELECT * FROM bitacora_seguridad WHERE id_evento<=? ORDER BY id_evento ASC")) {
+                q.setLong(1, registros.get(registros.size() - 1).getIdEvento());
+                try (ResultSet r = q.executeQuery()) {
+                    while (r.next()) {
+                        RegistroBitacora registro = registros.get(leidos++);
+                        int usuario = r.getInt("id_usuario");
+                        Integer idUsuario = r.wasNull() ? null : usuario;
+                        if (registro.getIdEvento() <= ultimo || registro.getIdEvento() != r.getLong("id_evento")
+                                || !java.util.Objects.equals(registro.getIdUsuario(), idUsuario)
+                                || !registro.getFechaEvento().equals(r.getString("fecha_evento"))
+                                || !registro.getUsernameActor().equals(r.getString("username_actor"))
+                                || !registro.getAccion().equals(r.getString("accion"))
+                                || !registro.getRecurso().equals(r.getString("recurso"))
+                                || !registro.getResultado().equals(r.getString("resultado"))
+                                || !registro.getDetalle().equals(r.getString("detalle"))
+                                || !registro.getHashAnterior().equals(r.getString("hash_anterior"))
+                                || !registro.getHashActual().equals(r.getString("hash_actual"))) {
+                            throw new AssertionError("La consulta no coincide con todos los datos almacenados.");
+                        }
+                        ultimo = registro.getIdEvento();
                     }
-                    ultimo = registro.getIdEvento();
                 }
             }
             comprobar(leidos == registros.size() && leidos > 0, "La consulta omitio registros.");
-            comprobar(cliente.consultar(auditor.getToken()).size() == leidos, "Consultar bitacora altero los registros.");
+            comprobar(cliente.consultar(auditor.getToken()).size() == leidos + 1, "La consulta no incluyo el evento de la consulta anterior.");
             RegistroBitacora prueba = registros.get(registros.size() - 1);
             comprobar(prueba.getIdUsuario() == null && prueba.getUsernameActor().equals("Usuario | á")
                     && prueba.getDetalle().equals("Detalle | completo\nSegunda línea"), "Se perdieron valores nulos o caracteres especiales.");
-            probarAuditoriaBitacora(e, cliente, auditor, registros);
+            probarTrazabilidadRechazos(e, cliente, auditor);
+            probarAuditoriaBitacora(e, cliente, auditor, cliente.consultar(auditor.getToken()));
             registros = cliente.consultar(auditor.getToken());
             leidos = registros.size();
-            ultimo = registros.get(registros.size() - 1).getIdEvento();
             for (byte[] datos : new byte[][] {new byte[0], "%%%".getBytes(StandardCharsets.US_ASCII),
                     "YQ==|Yg==".getBytes(StandardCharsets.US_ASCII)}) {
                 try (Mensaje respuesta = e.enviar("CONSULTAR_BITACORA", datos.clone())) {
@@ -206,7 +212,7 @@ public final class AutenticacionTest {
                     comprobar(respuesta.getEstado() == 400, "El servidor acepto campos inesperados en la auditoria.");
                 }
             }
-            final long ultimoAnterior = ultimo;
+            final long ultimoAnterior = ultimoIdEvento(e);
             try {
                 String detalle = String.join("", java.util.Collections.nCopies(500, "á"));
                 bitacora.transaccion(bd, c -> {
@@ -215,11 +221,13 @@ public final class AutenticacionTest {
                     }
                     return null;
                 });
+                long eventosConsulta = contarEventos(e);
                 try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se devolvio una bitacora excesiva o parcial."); }
                 catch (ErrorBitacoraException ex) {
                     comprobar(ex.getEstado() == 413 && ex.getCodigo().equals("BITACORA_DEMASIADO_GRANDE"),
                             "No se informo el exceso del paquete completo.");
                 }
+                comprobar(contarEventos(e) == eventosConsulta, "Una consulta excesiva registro un exito.");
                 long eventosAntes = contarEventos(e);
                 try { cliente.validar(auditor.getToken()); throw new AssertionError("Se permitio una auditoria excesiva o parcial."); }
                 catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 413, "No se informo el exceso en auditoria."); }
@@ -229,7 +237,7 @@ public final class AutenticacionTest {
                     q.setLong(1, ultimoAnterior); q.executeUpdate();
                 }
             }
-            comprobar(cliente.consultar(auditor.getToken()).size() == leidos, "El exceso de tamano impidio volver a consultar.");
+            comprobar(cliente.consultar(auditor.getToken()).size() == leidos + 1, "El exceso de tamano impidio volver a consultar.");
             try (Connection c = e.admin(); Statement q = c.createStatement()) {
                 q.execute("REVOKE SELECT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
             }
@@ -246,15 +254,17 @@ public final class AutenticacionTest {
             acceso.cerrar(auditor.getToken());
             try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se consulto con un token revocado."); }
             catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 401, "No se rechazo la sesion revocada."); }
+            comprobarUltimoEvento(e, null, "DESCONOCIDO", "ACCESO_RECHAZADO", "OPERACION:CONSULTAR_BITACORA", "RECHAZADO", "TOKEN_REVOCADO");
             try { cliente.validar(auditor.getToken()); throw new AssertionError("Se valido con un token revocado."); }
             catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 401, "La auditoria acepto una sesion revocada."); }
+            comprobarUltimoEvento(e, null, "DESCONOCIDO", "ACCESO_RECHAZADO", "OPERACION:VALIDAR_BITACORA", "RECHAZADO", "TOKEN_REVOCADO");
         } finally { cambiarRol(e, 1); }
     }
 
     private static void probarAuditoriaBitacora(Entorno e, ServicioBitacora cliente, Sesion auditor,
             java.util.List<RegistroBitacora> originales) throws Exception {
         java.util.List<ResultadoAuditoria> integra = cliente.validar(auditor.getToken());
-        comprobar(integra.size() == originales.size() && integra.stream().allMatch(ResultadoAuditoria::esValido),
+        comprobar(integra.size() == originales.size() + 1 && integra.stream().allMatch(ResultadoAuditoria::esValido),
                 "No se valido la cadena real completa.");
         java.util.List<RegistroBitacora> despues = cliente.consultar(auditor.getToken());
         RegistroBitacora ejecucion = despues.get(despues.size() - 1);
@@ -299,6 +309,8 @@ public final class AutenticacionTest {
             q.execute("REVOKE INSERT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
         }
         try {
+            try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se confirmo una consulta sin registrar su ejecucion."); }
+            catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 503, "El fallo al registrar consulta no produjo 503."); }
             try { cliente.validar(auditor.getToken()); throw new AssertionError("Se confirmo una auditoria sin registrar su ejecucion."); }
             catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 503, "El fallo al registrar auditoria no produjo 503."); }
             comprobar(contarEventos(e) == eventosAntes, "El fallo no revirtio la transaccion de auditoria.");
@@ -325,6 +337,79 @@ public final class AutenticacionTest {
                         && segunda.stream().allMatch(ResultadoAuditoria::esValido), "Las auditorias concurrentes mezclaron registros o rompieron la cadena.");
             } finally { Arrays.fill(ra, (byte) 0); Arrays.fill(rb, (byte) 0); }
         } finally { hilos.shutdownNow(); }
+    }
+
+    private static void probarTrazabilidadRechazos(Entorno e, ServicioBitacora cliente, Sesion auditor) throws Exception {
+        String suplantado = "IDENTIDAD_NO_VERIFICADA";
+        String falso = JWT.create().withIssuer("SecureVault").withAudience("securevault-acceso")
+                .withSubject(Integer.toString(e.idUsuario)).withJWTId(UUID.randomUUID().toString())
+                .withClaim("tipo", "ACCESO").withClaim("username", suplantado).withClaim("rol", "AUDITOR")
+                .withIssuedAt(new Date()).withExpiresAt(Date.from(Instant.now().plusSeconds(120)))
+                .sign(Algorithm.HMAC256(new byte[32]));
+        String vencido = JWT.create().withIssuer("SecureVault").withAudience("securevault-acceso")
+                .withSubject(Integer.toString(e.idUsuario)).withJWTId(UUID.randomUUID().toString())
+                .withClaim("tipo", "ACCESO").withClaim("username", e.username).withClaim("rol", "AUDITOR")
+                .withIssuedAt(Date.from(Instant.now().minusSeconds(120)))
+                .withExpiresAt(Date.from(Instant.now().minusSeconds(60))).sign(Algorithm.HMAC256(e.secretoJwt));
+        for (String operacion : new String[] {"CONSULTAR_BITACORA", "VALIDAR_BITACORA", "CONSULTAR_ORDENES", "RESOLVER_ORDEN"}) {
+            byte[] contenido = operacion.equals("RESOLVER_ORDEN")
+                    ? DatosOrdenes.codificarResolucion(falso, 1, Decision.AUTORIZAR, System.currentTimeMillis(), "012345".toCharArray(), "firma")
+                    : DatosOrdenes.codificarConsulta(falso);
+            long antes = contarEventos(e);
+            try (Mensaje respuesta = e.enviar(operacion, contenido)) {
+                comprobar(respuesta.getEstado() == 401, "Un token falsificado no fue rechazado.");
+            }
+            comprobar(contarEventos(e) == antes + 1, "El rechazo no produjo exactamente un evento.");
+            comprobarUltimoEvento(e, null, "DESCONOCIDO", "ACCESO_RECHAZADO", "OPERACION:" + operacion, "RECHAZADO", "TOKEN_INVALIDO");
+        }
+        try { cliente.consultar(vencido); throw new AssertionError("Se acepto un token vencido."); }
+        catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 401, "El token vencido produjo un error inesperado."); }
+        comprobarUltimoEvento(e, null, "DESCONOCIDO", "ACCESO_RECHAZADO", "OPERACION:CONSULTAR_BITACORA", "RECHAZADO", "TOKEN_EXPIRADO");
+        for (String sensible : new String[] {auditor.getToken(), falso, vencido, suplantado}) {
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                    "SELECT COUNT(*) FROM bitacora_seguridad WHERE LOCATE(?, CONCAT_WS('|', username_actor, accion, recurso, resultado, detalle))>0")) {
+                q.setString(1, sensible);
+                try (ResultSet r = q.executeQuery()) { r.next(); comprobar(r.getInt(1) == 0, "Se registro un token o una identidad no verificada."); }
+            }
+        }
+        long antes = contarEventos(e);
+        try (Connection c = e.admin(); Statement q = c.createStatement()) {
+            q.execute("REVOKE INSERT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
+        }
+        try {
+            try { cliente.consultar(falso); throw new AssertionError("Se oculto el fallo de registro del rechazo."); }
+            catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 503, "El fallo de registro no produjo 503."); }
+            try {
+                new securevault.cliente.modelo.servicio.ServicioOrdenes(securevault.cliente.configuracion.Configuracion.cargar(
+                        e.temporal.resolve("cliente.properties.local"))).consultar(auditor.getToken());
+                throw new AssertionError("Un permiso denegado con bitacora indisponible permitio consultar ordenes.");
+            } catch (ErrorOrdenException ex) { comprobar(ex.getEstado() == 503, "El rechazo de rol sin bitacora no produjo 503."); }
+            comprobar(contarEventos(e) == antes, "El fallo al registrar rechazo dejo eventos parciales.");
+        } finally {
+            try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                q.execute("GRANT INSERT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
+            }
+        }
+    }
+
+    private static void comprobarUltimoEvento(Entorno e, Integer usuario, String actor, String accion,
+            String recurso, String resultado, String detalle) throws Exception {
+        try (Connection c = e.admin(); Statement q = c.createStatement();
+             ResultSet r = q.executeQuery("SELECT id_usuario, username_actor, accion, recurso, resultado, detalle "
+                     + "FROM bitacora_seguridad ORDER BY id_evento DESC LIMIT 1")) {
+            if (!r.next()) { throw new AssertionError("Falta el evento de trazabilidad."); }
+            int id = r.getInt(1);
+            Integer idUsuario = r.wasNull() ? null : id;
+            comprobar(java.util.Objects.equals(usuario, idUsuario) && actor.equals(r.getString(2)) && accion.equals(r.getString(3))
+                    && recurso.equals(r.getString(4)) && resultado.equals(r.getString(5)) && detalle.equals(r.getString(6)),
+                    "El ultimo evento no identifica correctamente la accion y su resultado.");
+        }
+    }
+
+    private static long ultimoIdEvento(Entorno e) throws Exception {
+        try (Connection c = e.admin(); Statement q = c.createStatement(); ResultSet r = q.executeQuery("SELECT COALESCE(MAX(id_evento),0) FROM bitacora_seguridad")) {
+            r.next(); return r.getLong(1);
+        }
     }
 
     private static long contarEventos(Entorno e) throws Exception {

@@ -14,6 +14,7 @@ import securevault.servidor.protocolo.DatosSesion;
 import securevault.servidor.protocolo.Mensaje;
 import securevault.servidor.protocolo.DatosResolucion;
 import securevault.servidor.protocolo.DatosBitacora;
+import securevault.servidor.seguridad.Bitacora;
 
 public final class Despachador {
 
@@ -22,6 +23,7 @@ public final class Despachador {
     private final Configuracion configuracion;
     private volatile ServicioSesion sesiones;
     private volatile ServicioOrdenes ordenes;
+    private final Bitacora bitacora = new Bitacora();
 
     public Despachador(Configuracion configuracion, ServicioSesion sesiones) {
         this.configuracion = configuracion;
@@ -105,7 +107,7 @@ public final class Despachador {
     private Mensaje atenderBitacora(Mensaje solicitud) {
         byte[] contenido = solicitud.getDatos();
         try {
-            Autorizacion auth = autorizar(DatosBitacora.leerToken(contenido), "AUDITOR");
+            Autorizacion auth = autorizar(DatosBitacora.leerToken(contenido), solicitud.getOperacion(), "AUDITOR");
             if (!auth.esValida()) {
                 return solicitud.responder(auth.estadoError, auth.codigoError.getBytes(StandardCharsets.UTF_8));
             }
@@ -113,7 +115,7 @@ public final class Despachador {
                 ServicioBitacora servicio = new ServicioBitacora(ConexionBD.obtenerInstancia(configuracion));
                 byte[] datos = "VALIDAR_BITACORA".equals(solicitud.getOperacion())
                         ? servicio.validar(auth.sesion, configuracion.getRespuestaMaximoBytes())
-                        : servicio.consultar(configuracion.getRespuestaMaximoBytes());
+                        : servicio.consultar(auth.sesion, configuracion.getRespuestaMaximoBytes());
                 try { return solicitud.responder(200, datos); }
                 finally { Arrays.fill(datos, (byte) 0); }
             } catch (IOException ex) {
@@ -136,7 +138,7 @@ public final class Despachador {
             }
             String token = new String(Base64.getDecoder().decode(campos[0]), StandardCharsets.UTF_8);
             String[] roles = rolesParaOrden(op);
-            Autorizacion auth = autorizar(token, roles);
+            Autorizacion auth = autorizar(token, op, roles);
             if (!auth.esValida()) {
                 return solicitud.responder(auth.estadoError,
                         auth.codigoError.getBytes(StandardCharsets.UTF_8));
@@ -178,7 +180,7 @@ public final class Despachador {
     private Mensaje atenderResolucion(Mensaje solicitud) {
         byte[] contenido = solicitud.getDatos();
         try (DatosResolucion datos = DatosResolucion.leer(contenido)) {
-            Autorizacion auth = autorizar(datos.getToken(), "AUTORIZADOR");
+            Autorizacion auth = autorizar(datos.getToken(), solicitud.getOperacion(), "AUTORIZADOR");
             if (!auth.esValida()) {
                 return solicitud.responder(auth.estadoError, auth.codigoError.getBytes(StandardCharsets.UTF_8));
             }
@@ -201,12 +203,15 @@ public final class Despachador {
         return new String[] {"AUTORIZADOR"};
     }
 
-    Autorizacion autorizar(String token, String... rolesPermitidos) throws SQLException {
+    private Autorizacion autorizar(String token, String operacion, String... rolesPermitidos) throws SQLException {
         ServicioSesion.SesionActiva sesion;
         try {
             sesion = sesiones().validarAcceso(token);
         } catch (SecurityException ex) {
-            return Autorizacion.rechazada(401, ex.getMessage());
+            String codigo = "TOKEN_EXPIRADO".equals(ex.getMessage()) ? "TOKEN_EXPIRADO"
+                    : "TOKEN_REVOCADO".equals(ex.getMessage()) ? "TOKEN_REVOCADO" : "TOKEN_INVALIDO";
+            registrarRechazo(null, operacion, codigo);
+            return Autorizacion.rechazada(401, codigo);
         }
         if (rolesPermitidos != null && rolesPermitidos.length > 0) {
             for (String rol : rolesPermitidos) {
@@ -214,9 +219,19 @@ public final class Despachador {
                     return Autorizacion.permitida(sesion);
                 }
             }
+            registrarRechazo(sesion, operacion, "ROL_NO_AUTORIZADO");
             return Autorizacion.rechazada(403, "ROL_NO_AUTORIZADO");
         }
         return Autorizacion.permitida(sesion);
+    }
+
+    private void registrarRechazo(ServicioSesion.SesionActiva sesion, String operacion, String codigo) throws SQLException {
+        bitacora.transaccion(ConexionBD.obtenerInstancia(configuracion), conexion -> {
+            bitacora.registrar(conexion, sesion == null ? null : sesion.idUsuario,
+                    sesion == null ? "DESCONOCIDO" : sesion.username, "ACCESO_RECHAZADO",
+                    "OPERACION:" + operacion, "RECHAZADO", codigo);
+            return null;
+        });
     }
 
     private static String leerTokenPlano(byte[] contenido) throws IOException {

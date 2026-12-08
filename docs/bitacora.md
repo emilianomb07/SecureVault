@@ -1,8 +1,9 @@
 # Bitacora de seguridad
 
 CU07 permite al auditor consultar todos los registros existentes de
-`bitacora_seguridad`, ordenados por `id_evento` ascendente. No modifica registros,
-no agrega un evento por cada consulta y no calcula ni repara hashes. CU08 permite
+`bitacora_seguridad`, ordenados por `id_evento` ascendente. No modifica ni elimina
+registros existentes. Cada consulta confirmada agrega su propio evento de seguridad.
+CU07 no calcula ni repara hashes. CU08 permite
 validar la integridad en el servidor y presentar el resultado de cada registro.
 
 ## Uso
@@ -17,6 +18,8 @@ Actualizar consulta nuevamente y, si tiene exito, limpia los resultados de la
 auditoria anterior. Mientras espera se bloquean Actualizar y Validar, pero se
 puede seguir leyendo la lista previa o volver al menu. La lista vacia es un
 resultado valido. Una consulta exitosa nueva limpia la seleccion y el detalle.
+El evento de esa consulta se guarda despues de obtener los datos y aparece en
+la siguiente actualizacion, sin provocar consultas automaticas.
 
 Validar obtiene del servidor una lectura nueva de la cadena y reemplaza la tabla
 con los registros realmente revisados. Cada fila indica Valido o Invalido. Al
@@ -42,8 +45,10 @@ pantalla unica y no incorpora filtros, exportacion ni paginacion.
 - `ServicioBitacora` del cliente usa `ConexionProxy` y traduce los errores.
 - `Despachador` valida token, expiracion, revocacion y rol AUDITOR antes de consultar.
 - `ServicioBitacora` del servidor obtiene los registros mediante `BitacoraDAO` y
-  los codifica. Para validar reutiliza `Bitacora.calcularHash` y registra la
-  ejecucion. La cuenta existente tiene SELECT e INSERT; no necesita nuevos permisos.
+  los codifica. Registra `CONSULTA_BITACORA` con el auditor autenticado, recurso
+  `BITACORA`, resultado EXITO y detalle `REGISTROS:n`, en la misma transaccion.
+  Para validar reutiliza `Bitacora.calcularHash` y registra la ejecucion.
+  La cuenta existente tiene SELECT e INSERT; no necesita nuevos permisos.
 - `RegistroBitacora` representa el evento en cada proyecto independiente.
   `ResultadoAuditoria` lo acompana con estado y motivo en memoria.
   `DatosBitacora` implementa ambos contratos, sin cambiar el esquema de BD.
@@ -90,8 +95,23 @@ auditoria no cabe completa, no se registra como una ejecucion completada.
 Los otros errores son 400 `DATOS_INVALIDOS`, 401 para token invalido, expirado o
 revocado, 403 `ROL_NO_AUTORIZADO` y 503 `SERVICIO_NO_DISPONIBLE` si falla la consulta.
 La respuesta sigue cifrada; el proxy conserva sus errores habituales. Si no se
-puede guardar el evento de auditoria, se revierte su transaccion y se responde
+puede guardar el evento de consulta o auditoria, se revierte su transaccion y se responde
 503, sin devolver resultados como una ejecucion confirmada.
+
+## Trazabilidad de accesos rechazados
+
+Para las operaciones protegidas de ordenes y bitacora, `Despachador` registra
+`ACCESO_RECHAZADO` antes de responder por token invalido, expirado o revocado
+(401) o por rol no autorizado (403). El recurso es `OPERACION:nombre`, el
+resultado RECHAZADO y el detalle un codigo fijo: TOKEN_INVALIDO, TOKEN_EXPIRADO,
+TOKEN_REVOCADO o ROL_NO_AUTORIZADO.
+
+En un 403, ID y actor proceden de la sesion ya verificada. En un 401 se guarda
+ID nulo y actor DESCONOCIDO, sin extraer identidad del token rechazado. El evento
+usa la funcion existente de encadenamiento; no contiene tokens, contrasenas,
+codigos MFA ni el cuerpo de la solicitud. Si no se puede registrar, se responde
+503 y la operacion protegida no se ejecuta. Inicio de sesion, MFA y cierre
+conservan los registros que ya generan sus propios servicios.
 
 ## Comprobacion de integridad
 
@@ -142,8 +162,10 @@ teclado del usuario ni agrega clases de demostracion a la aplicacion.
 
 `verificar-autenticacion` del servidor prueba el servicio real del cliente por
 proxy y servidor contra MySQL aislado: compara todos los campos con la BD,
-rechaza operador y autorizador, comprueba revocacion, solo lectura, campos
+rechaza operador y autorizador, comprueba revocacion, preservacion de registros, campos
 invalidos, exceso de tamano y fallo de SELECT. Incluye alteraciones reales de la
 BD aislada, resultados por registro, registro de ejecucion, rollback si falla
-INSERT y auditorias concurrentes. La preparacion sigue
+INSERT y auditorias concurrentes. Tambien comprueba los eventos de consulta y
+rechazo, identidad verificada, ausencia de tokens y bloqueo si no puede registrar.
+La preparacion sigue
 `autenticacion.md`; no se modifica la base principal.
