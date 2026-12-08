@@ -4,10 +4,13 @@ import java.util.Arrays;
 import javafx.fxml.FXML;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Button;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import securevault.cliente.SecureVaultCliente;
+import securevault.cliente.seguridad.SecretoTemporal;
 
 public class FXMLInicioSesionController {
 
@@ -25,6 +28,10 @@ public class FXMLInicioSesionController {
     private Label lbErrorContrasena;
     @FXML
     private Label lbEstado;
+    @FXML
+    private Button btnContinuar;
+    private SecureVaultCliente aplicacion;
+    private boolean enCurso;
 
     private char[] contrasena = new char[32];
     private int cantidad;
@@ -49,6 +56,7 @@ public class FXMLInicioSesionController {
 
     @FXML
     private void continuar() {
+        if (enCurso) { return; }
         boolean faltaUsuario = tfUsuario.getText().trim().isEmpty();
         boolean faltaContrasena = cantidad == 0;
         lbErrorUsuario.setText(faltaUsuario ? "Introduce tu nombre de usuario." : "");
@@ -64,9 +72,36 @@ public class FXMLInicioSesionController {
             return;
         }
 
-        limpiarContrasena();
-        lbEstado.setText("El servicio de acceso aún no está disponible. Intenta más tarde.");
-        pnContrasena.requestFocus();
+        if (tfUsuario.getText().trim().length() > 50 || cantidad > 1024) {
+            lbEstado.setText("El usuario admite hasta 50 caracteres y la contraseña hasta 1024.");
+            return;
+        }
+        if (aplicacion == null) {
+            limpiarContrasena();
+            lbEstado.setText("El servicio de acceso aún no está disponible. Intenta más tarde.");
+            pnContrasena.requestFocus();
+            return;
+        }
+        char[] captura = Arrays.copyOf(contrasena, cantidad);
+        SecretoTemporal secreto;
+        try { secreto = new SecretoTemporal(captura); }
+        finally { Arrays.fill(captura, '\0'); limpiarContrasena(); }
+        enCurso = true;
+        btnContinuar.setDisable(true);
+        tfUsuario.setDisable(true);
+        pnContrasena.setDisable(true);
+        lbEstado.setText("Verificando credenciales...");
+        aplicacion.iniciar(tfUsuario.getText().trim(), secreto);
+    }
+
+    public void configurar(SecureVaultCliente aplicacion) { this.aplicacion = aplicacion; }
+
+    public void mostrarEstado(String mensaje) {
+        enCurso = false;
+        btnContinuar.setDisable(false);
+        tfUsuario.setDisable(false);
+        pnContrasena.setDisable(false);
+        lbEstado.setText(mensaje);
     }
 
     @FXML

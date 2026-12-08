@@ -80,6 +80,8 @@ public final class AutenticacionTest {
             probarFalloCorreo(e);
             probarBitacora(e);
             probarFalloBitacora(e);
+            probarSesionClienteYCierre(e);
+            probarRollbackCierre(e);
         }
         System.out.println("Pruebas de autenticacion superadas: " + pruebas + ".");
     }
@@ -299,6 +301,65 @@ public final class AutenticacionTest {
         pruebas++;
     }
 
+    private static void probarSesionClienteYCierre(Entorno e) throws Exception {
+        securevault.cliente.modelo.servicio.ServicioSesion cliente = new securevault.cliente.modelo.servicio.ServicioSesion(
+                securevault.cliente.configuracion.Configuracion.cargar(e.temporal.resolve("cliente.properties.local")));
+        securevault.cliente.seguridad.SecretoTemporal clave = new securevault.cliente.seguridad.SecretoTemporal(e.contrasena);
+        String desafio = cliente.iniciar(e.username, clave);
+        try {
+            clave.usar(captura -> { });
+            throw new AssertionError("Se conservo la contrasena despues del envio.");
+        } catch (IllegalStateException ex) { pruebas++; }
+        securevault.cliente.modelo.pojo.Sesion sesion = cliente.verificar(desafio,
+                new securevault.cliente.seguridad.SecretoTemporal(e.correo.codigo));
+        comprobar(sesion.estaVigente() && sesion.getUsuario() == e.idUsuario
+                && sesion.getUsername().equals(e.username) && sesion.getRol().equals("OPERADOR"),
+                "El cliente no interpreto la identidad de la sesion.");
+        securevault.cliente.seguridad.LlavesLocales llaves = cliente.cargarLlaves();
+        comprobar(llaves.getPrivada() != null && llaves.getPublicaServidor() != null, "No se cargaron las llaves locales.");
+        llaves.close();
+        try { llaves.getPrivada(); throw new AssertionError("Se conservaron llaves despues del descarte."); }
+        catch (IllegalStateException ex) { pruebas++; }
+        String token = sesion.getToken();
+        DecodedJWT jwt = e.servicio.validarAcceso(token);
+        cliente.cerrar(token);
+        cliente.cerrar(token);
+        try { e.servicio.validarAcceso(token); throw new AssertionError("Se acepto un token revocado."); }
+        catch (SecurityException ex) { pruebas++; }
+        try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("SELECT COUNT(*) FROM tokens_revocados WHERE jti = ?")) {
+            q.setString(1, jwt.getId());
+            try (ResultSet r = q.executeQuery()) { r.next(); comprobar(r.getInt(1) == 1, "La revocacion esta duplicada o ausente."); }
+        }
+        try (Mensaje r = e.enviar("CERRAR_SESION", desafio.getBytes(StandardCharsets.UTF_8))) {
+            comprobar(r.getEstado() == 401, "Se uso una referencia MFA como token de sesion.");
+        }
+        sesion.close();
+        comprobar(sesion.getToken() == null && sesion.getUsername() == null && !sesion.estaVigente(),
+                "El descarte no limpio los datos locales.");
+    }
+
+    private static void probarRollbackCierre(Entorno e) throws Exception {
+        String desafio = e.nuevoDesafio();
+        String token;
+        try (Mensaje r = e.verificar(desafio, e.correo.codigo.clone())) { token = e.texto(r); }
+        try (Connection c = e.admin(); Statement q = c.createStatement()) {
+            q.execute("REVOKE INSERT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
+        }
+        try {
+            try (Mensaje r = e.enviar("CERRAR_SESION", token.getBytes(StandardCharsets.UTF_8))) {
+                comprobar(r.getEstado() == 503, "Se confirmo un cierre sin bitacora.");
+            }
+            comprobar(e.servicio.validarAcceso(token) != null, "El cierre fallido no revirtio la revocacion.");
+        } finally {
+            try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                q.execute("GRANT INSERT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
+            }
+        }
+        try (Mensaje r = e.enviar("CERRAR_SESION", token.getBytes(StandardCharsets.UTF_8))) {
+            comprobar(r.getEstado() == 200, "No se pudo cerrar despues de recuperar la bitacora.");
+        }
+    }
+
     private static void esperarRechazo(Accion accion) throws Exception {
         try { accion.ejecutar(); } catch (IllegalArgumentException | com.auth0.jwt.exceptions.JWTVerificationException ex) {
             pruebas++;
@@ -446,6 +507,7 @@ public final class AutenticacionTest {
             KeyPair par = generador.generateKeyPair();
             Files.write(temporal.resolve("privada.key"), par.getPrivate().getEncoded());
             Files.write(temporal.resolve("publica.key"), par.getPublic().getEncoded());
+            Files.write(temporal.resolve("usuario.key"), generador.generateKeyPair().getPrivate().getEncoded());
             new java.security.SecureRandom().nextBytes(secretoJwt);
             byte[] psk = new byte[32];
             new java.security.SecureRandom().nextBytes(psk);
@@ -492,7 +554,8 @@ public final class AutenticacionTest {
             hiloProxy.start();
             Files.write(temporal.resolve("cliente.properties.local"), ("proxy.host=127.0.0.1\nproxy.puerto="
                     + proxy.getLocalPort() + "\ntiempo.conexion.ms=5000\ntiempo.respuesta.ms=20000"
-                    + "\ntrama.maximo.bytes=65536\nllave.publica.servidor.ruta=publica.key\n").getBytes(StandardCharsets.UTF_8));
+                    + "\ntrama.maximo.bytes=65536\nllave.publica.servidor.ruta=publica.key"
+                    + "\nllave.privada.usuario.ruta=usuario.key\n").getBytes(StandardCharsets.UTF_8));
         }
 
         private Connection admin() throws Exception {
@@ -524,7 +587,13 @@ public final class AutenticacionTest {
             finally { Arrays.fill(codigo, '\0'); }
         }
 
-        private String texto(Mensaje mensaje) { return new String(mensaje.getDatos(), StandardCharsets.UTF_8); }
+        private String texto(Mensaje mensaje) throws Exception {
+            byte[] datos = mensaje.getDatos();
+            try {
+                return mensaje.getEstado() == 200 && "VERIFICAR_MFA".equals(mensaje.getOperacion())
+                        ? DatosSesion.leerAcceso(datos).token : new String(datos, StandardCharsets.UTF_8);
+            } finally { Arrays.fill(datos, (byte) 0); }
+        }
 
         @Override
         public void close() throws Exception {
@@ -537,6 +606,9 @@ public final class AutenticacionTest {
             Arrays.fill(correo.codigo, '\0');
             try (Connection c = admin(); Statement q = c.createStatement()) {
                 q.executeUpdate("DELETE FROM bitacora_seguridad");
+                try (PreparedStatement borrar = c.prepareStatement("DELETE FROM tokens_revocados WHERE id_usuario = ?")) {
+                    borrar.setInt(1, idUsuario); borrar.executeUpdate();
+                }
                 try (PreparedStatement borrarCodigos = c.prepareStatement("DELETE FROM codigos_verificacion WHERE id_usuario = ?");
                      PreparedStatement borrarUsuario = c.prepareStatement("DELETE FROM usuarios WHERE id_usuario = ?")) {
                     borrarCodigos.setInt(1, idUsuario); borrarCodigos.executeUpdate();

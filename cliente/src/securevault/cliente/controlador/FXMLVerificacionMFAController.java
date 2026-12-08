@@ -8,10 +8,12 @@ import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
+import javafx.scene.control.Button;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
+import securevault.cliente.SecureVaultCliente;
 
 public class FXMLVerificacionMFAController {
 
@@ -21,6 +23,12 @@ public class FXMLVerificacionMFAController {
     private FXMLTecladoMFAController tecladoController;
     @FXML
     private Label lbEstado;
+    @FXML
+    private VBox teclado;
+    @FXML
+    private Button btnConfirmar;
+    private SecureVaultCliente aplicacion;
+    private boolean enCurso;
 
     private final EventHandler<WindowEvent> alOcultar = evento -> limpiarCodigo();
     private final ChangeListener<Window> alCambiarVentana =
@@ -53,17 +61,40 @@ public class FXMLVerificacionMFAController {
 
     @FXML
     private void confirmar() {
+        if (enCurso) { return; }
         if (tecladoController.estaVacio()) {
             lbEstado.setText("Introduce el código con el teclado virtual.");
             return;
         }
-        limpiarCodigo();
-        lbEstado.setText("El servicio de verificación aún no está disponible. Intenta más tarde.");
+        if (aplicacion == null) {
+            limpiarCodigo();
+            lbEstado.setText("El servicio de verificación aún no está disponible. Intenta más tarde.");
+            return;
+        }
+        if (!tecladoController.estaCompleto()) {
+            lbEstado.setText("Introduce los seis dígitos del código.");
+            return;
+        }
+        enCurso = true;
+        teclado.setDisable(true);
+        btnConfirmar.setDisable(true);
+        lbEstado.setText("Verificando código...");
+        aplicacion.verificar(tecladoController.extraerSecreto());
+    }
+
+    public void configurar(SecureVaultCliente aplicacion) { this.aplicacion = aplicacion; }
+
+    public void mostrarEstado(String mensaje) {
+        enCurso = false;
+        teclado.setDisable(false);
+        btnConfirmar.setDisable(false);
+        lbEstado.setText(mensaje);
     }
 
     @FXML
     private void cancelar() {
         limpiarCodigo();
+        if (aplicacion != null) { aplicacion.cancelarMfa(); return; }
         Scene escena = vbVerificacion.getScene();
         if (escena == null) {
             return;

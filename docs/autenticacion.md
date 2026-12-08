@@ -1,6 +1,6 @@
 # Autenticacion del servidor
 
-El acceso tiene dos operaciones. Las pantallas se conectaran en el siguiente incremento.
+El acceso tiene dos operaciones, integradas con las pantallas del cliente.
 Se reutilizan la conexion JDBC, las tablas existentes y el canal cifrado descrito en `protocolo.md`.
 
 ## Operaciones
@@ -24,7 +24,9 @@ JWT (hasta 4096 bytes UTF-8) y un codigo de exactamente seis digitos ASCII.
 No se admiten separadores adicionales y los buffers temporales del secreto se limpian
 al terminar sin convertir el secreto en `String`.
 
-Las respuestas exitosas llevan el JWT como texto UTF-8. El de acceso contiene
+La respuesta 202 lleva la referencia JWT como texto UTF-8. La respuesta 200 lleva
+token, identidad, rol y expiracion con la codificacion de `sesion-cliente.md`.
+El JWT de acceso contiene
 `sub` (id del usuario), `username`, `rol`, `jti`, `iat`, `exp`, emisor y audiencia.
 Todos estos datos proceden del servidor. El cliente no envia el rol deseado.
 Las respuestas de error llevan el identificador de error como texto UTF-8:
@@ -148,11 +150,12 @@ smtp.keystore.password=VALOR_LOCAL
 Preparar una instancia local aislada de MySQL con el esquema actual y datos
 iniciales, sustituyendo el nombre de base por `securevault_pruebas`. El usuario
 `sv_mfa_pruebas` de localhost debe tener SELECT sobre usuarios y roles,
-SELECT/INSERT/UPDATE sobre codigos_verificacion y SELECT/INSERT sobre bitacora_seguridad.
+SELECT/INSERT/UPDATE sobre codigos_verificacion y SELECT/INSERT sobre bitacora_seguridad
+y tokens_revocados.
 El acceso administrativo se usa solo para crear/eliminar las cuentas de prueba,
 forzar expiraciones y probar la denegacion de escritura en bitacora.
 Las pruebas se niegan a usar otra base o un host remoto y requieren uso exclusivo
-del esquema: al terminar limpian su bitacora y las cuentas/codigos creados.
+del esquema: al terminar limpian su bitacora y las cuentas/codigos/revocaciones creados.
 
 El almacen JKS de pruebas contiene un certificado para localhost y 127.0.0.1,
 su llave privada y la misma contrasena para almacen y llave. Se crea con `keytool`

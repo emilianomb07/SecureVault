@@ -57,7 +57,8 @@ desconocida produce 404, ambos sin datos. Es una operacion tecnica de comprobaci
 no un caso de uso ni una sesion de usuario.
 
 Las operaciones `INICIAR_SESION` y `VERIFICAR_MFA` y sus cuerpos se describen en
-`autenticacion.md`. Las contrasenas y codigos se codifican directamente desde
+`autenticacion.md`. `sesion-cliente.md` detalla la respuesta de acceso y
+`CERRAR_SESION`. Las contrasenas y codigos se codifican directamente desde
 arreglos de caracteres. El propietario de cada `Mensaje` debe cerrarlo al terminar
 para sobrescribir sus datos. Las respuestas se mantienen cifradas en transporte.
 
@@ -127,7 +128,7 @@ tambien se informa mediante una excepcion de entrada/salida.
 5. Configurar `SV_DB_PASSWORD`, la conexion MySQL y SMTP del servidor. La aplicacion
    conserva su comprobacion JDBC al arrancar y valida la configuracion de autenticacion.
 6. Iniciar servidor y luego proxy. El cliente de red queda disponible mediante
-   `ConexionProxy.enviar`; las pantallas aun no lo invocan.
+   `ConexionProxy.enviar`, invocado por el servicio de sesion de las pantallas.
 
 Los archivos `.key`, `.env` y `.properties.local` estan excluidos de Git.
 Nunca distribuir la privada del servidor ni la PSK al cliente.

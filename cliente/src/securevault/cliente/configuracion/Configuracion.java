@@ -15,6 +15,7 @@ public final class Configuracion {
     private final int tiempoRespuestaMs;
     private final int tramaMaximoBytes;
     private final Path llavePublicaServidor;
+    private final Path llavePrivadaUsuario;
 
     private Configuracion(Properties propiedades, Path directorio) {
         proxyHost = obligatoria(propiedades, "proxy.host");
@@ -24,6 +25,8 @@ public final class Configuracion {
         tramaMaximoBytes = entero(propiedades, "trama.maximo.bytes", 16777216);
         llavePublicaServidor = directorio.resolve(obligatoria(propiedades,
                 "llave.publica.servidor.ruta")).normalize();
+        String privada = propiedades.getProperty("llave.privada.usuario.ruta", "").trim();
+        llavePrivadaUsuario = privada.isEmpty() ? null : directorio.resolve(privada).normalize();
     }
 
     public static Configuracion cargar() throws IOException {
@@ -44,6 +47,12 @@ public final class Configuracion {
     public int getTiempoRespuestaMs() { return tiempoRespuestaMs; }
     public int getTramaMaximoBytes() { return tramaMaximoBytes; }
     public Path getLlavePublicaServidor() { return llavePublicaServidor; }
+    public Path getLlavePrivadaUsuario() {
+        if (llavePrivadaUsuario == null) {
+            throw new IllegalStateException("Falta configurar la llave privada del usuario.");
+        }
+        return llavePrivadaUsuario;
+    }
 
     private static String obligatoria(Properties propiedades, String nombre) {
         String valor = propiedades.getProperty(nombre, "").trim();

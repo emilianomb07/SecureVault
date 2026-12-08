@@ -31,6 +31,8 @@ public class FXMLTecladoMFAController {
         return cantidad == 0;
     }
 
+    public boolean estaCompleto() { return cantidad > 0 && cantidad == contenido.length; }
+
     public SecretoTemporal extraerSecreto() {
         if (estaVacio()) {
             throw new IllegalStateException("No hay un codigo capturado.");

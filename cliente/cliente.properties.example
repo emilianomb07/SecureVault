@@ -4,3 +4,4 @@ tiempo.conexion.ms=5000
 tiempo.respuesta.ms=35000
 trama.maximo.bytes=16777216
 llave.publica.servidor.ruta=servidor-publica.key
+llave.privada.usuario.ruta=usuario.key

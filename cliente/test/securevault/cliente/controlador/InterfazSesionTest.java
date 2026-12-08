@@ -1,0 +1,324 @@
+package securevault.cliente.controlador;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+import javafx.application.Platform;
+import javafx.embed.swing.JFXPanel;
+import javafx.event.Event;
+import javafx.scene.Node;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.stage.Stage;
+import securevault.cliente.SecureVaultCliente;
+import securevault.cliente.configuracion.Configuracion;
+import securevault.cliente.modelo.pojo.Sesion;
+import securevault.cliente.modelo.servicio.ErrorSesionException;
+import securevault.cliente.modelo.servicio.ServicioSesion;
+import securevault.cliente.protocolo.DatosSesion;
+import securevault.cliente.seguridad.LlavesLocales;
+import securevault.cliente.seguridad.SecretoTemporal;
+
+public final class InterfazSesionTest {
+
+    private static int pruebas;
+
+    private InterfazSesionTest() { }
+
+    public static void main(String[] args) throws Exception {
+        new JFXPanel();
+        Platform.setImplicitExit(false);
+        try {
+            probarCancelacionYRespuestaTardia();
+            probarMenuLlavesYCierreSinConexion();
+            probarErroresMfa();
+            probarAuditorYExpiracion();
+            probarCerrarVentanaConSesion();
+            probarCerrarVentanaDuranteMfa();
+            System.out.println("Pruebas de interfaz de sesion superadas: " + pruebas + ".");
+        } finally { Platform.exit(); }
+    }
+
+    private static void probarCancelacionYRespuestaTardia() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.servicio.inicio = new CountDownLatch(1);
+            e.capturarLogin();
+            esperar(() -> e.servicio.inicios.get() == 1);
+            fx(() -> {
+                e.pulsar("btnContinuar");
+                comprobar(e.nodo("btnContinuar").isDisabled(), "No se bloqueo el envio duplicado.");
+                comprobar(e.texto("lbMascaraContrasena").isEmpty(), "Se conservo la captura visible de contrasena.");
+                return null;
+            });
+            comprobar(e.servicio.inicios.get() == 1, "Se enviaron credenciales duplicadas.");
+            e.servicio.inicio.countDown();
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            comprobarBorrado(e.servicio.captura);
+            fx(() -> {
+                e.pulsar("btn0"); e.pulsar("btn1"); e.pulsar("btnConfirmar");
+                comprobar(e.texto("lbEstado").contains("seis"), "Se acepto un codigo incompleto.");
+                return null;
+            });
+            e.servicio.verificacion = new CountDownLatch(1);
+            fx(() -> {
+                for (String digito : new String[] {"2", "3", "4", "5"}) { e.pulsar("btn" + digito); }
+                e.pulsar("btnConfirmar"); e.pulsar("btnConfirmar");
+                return null;
+            });
+            esperar(() -> e.servicio.verificaciones.get() == 1);
+            fx(() -> { e.pulsar("btnCancelar"); return null; });
+            comprobar(fx(() -> e.existe("tfUsuario")), "Cancelar no regreso al login.");
+            e.servicio.verificacion.countDown();
+            esperar(() -> e.servicio.cierres.get() == 1);
+            comprobar(fx(() -> !e.existe("btnCerrarSesion")), "Una respuesta tardia abrio una sesion.");
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "No se descarto la sesion tardia.");
+            comprobarBorrado(e.servicio.captura);
+        }
+    }
+
+    private static void probarMenuLlavesYCierreSinConexion() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.acceder();
+            comprobar(fx(() -> e.texto("lbUsuario").equals("operador01") && e.texto("lbRol").equals("OPERADOR")),
+                    "El menu no muestra la identidad del servidor.");
+            Path archivoPrivado = e.temporal.resolve("privada.key");
+            byte[] privada = Files.readAllBytes(archivoPrivado);
+            Files.write(archivoPrivado, new byte[] {1, 2, 3});
+            fx(() -> { e.pulsar("btnCargarLlaves"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("No se pudieron cargar")));
+            comprobar(fx(() -> !e.nodo("btnCargarLlaves").isDisabled()), "La llave invalida impidio reintentar.");
+            Files.write(archivoPrivado, privada);
+            Arrays.fill(privada, (byte) 0);
+            fx(() -> { e.pulsar("btnCargarLlaves"); e.pulsar("btnCargarLlaves"); return null; });
+            esperar(() -> fx(() -> e.texto("lbEstado").equals("Llaves cargadas.")));
+            comprobar(e.servicio.cargas.get() == 2, "Se duplico la carga de llaves.");
+            e.servicio.fallarCierre = true;
+            fx(() -> { e.pulsar("btnCerrarSesion"); return null; });
+            esperar(() -> fx(() -> e.existe("tfUsuario") && e.texto("lbEstado").contains("No se pudo confirmar")));
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "La salida sin conexion conservo el token.");
+            try { e.servicio.ultimasLlaves.getPrivada(); throw new AssertionError("Se conservaron las llaves."); }
+            catch (IllegalStateException ex) { pruebas++; }
+            comprobar(e.servicio.tokenCerrado != null, "No se intento revocar el token anterior.");
+        }
+    }
+
+    private static void probarErroresMfa() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.capturarLogin();
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            e.servicio.estadoMfa = 422;
+            e.capturarMfa();
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("incorrecto")));
+            comprobar(fx(() -> e.existe("btnConfirmar") && !e.nodo("btnConfirmar").isDisabled()
+                    && e.texto("lbCaptura").isEmpty()), "El error no permitio recapturar el codigo.");
+            e.servicio.estadoMfa = 410;
+            e.capturarMfa();
+            esperar(() -> fx(() -> e.existe("tfUsuario") && e.texto("lbEstado").contains("expiró")));
+            comprobar(e.servicio.ultimaSesion == null, "Un codigo vencido creo sesion.");
+        }
+    }
+
+    private static void probarAuditorYExpiracion() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.servicio.rol = "AUDITOR";
+            e.servicio.vigencia = 1500;
+            e.acceder();
+            comprobar(fx(() -> !e.nodo("btnCargarLlaves").isVisible() && !e.nodo("btnCargarLlaves").isManaged()),
+                    "El auditor tiene opciones de llaves de firma.");
+            esperar(() -> fx(() -> e.existe("tfUsuario") && e.texto("lbEstado").contains("sesión expiró")));
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "La expiracion conservo la sesion local.");
+        }
+    }
+
+    private static void probarCerrarVentanaConSesion() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.acceder();
+            fx(() -> { e.ventana.close(); return null; });
+            esperar(() -> e.servicio.cierres.get() == 1);
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "Cerrar la ventana conservo la sesion.");
+        }
+    }
+
+    private static void probarCerrarVentanaDuranteMfa() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.capturarLogin();
+            esperar(() -> fx(() -> e.existe("btnConfirmar")));
+            e.servicio.verificacion = new CountDownLatch(1);
+            e.capturarMfa();
+            esperar(() -> e.servicio.verificaciones.get() == 1);
+            fx(() -> { e.ventana.close(); return null; });
+            e.servicio.verificacion.countDown();
+            esperar(() -> e.servicio.cierres.get() == 1);
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "El cierre durante MFA conservo el acceso tardio.");
+            comprobarBorrado(e.servicio.captura);
+        }
+    }
+
+    private static <T> T fx(Callable<T> accion) throws Exception {
+        FutureTask<T> tarea = new FutureTask<>(accion);
+        Platform.runLater(tarea);
+        return tarea.get(5, TimeUnit.SECONDS);
+    }
+
+    private static void esperar(Callable<Boolean> condicion) throws Exception {
+        long limite = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condicion.call()) {
+            if (System.nanoTime() > limite) { throw new AssertionError("No se completo la operacion asincrona."); }
+            Thread.sleep(10);
+        }
+    }
+
+    private static void comprobar(boolean condicion, String mensaje) {
+        if (!condicion) { throw new AssertionError(mensaje); }
+        pruebas++;
+    }
+
+    private static void comprobarBorrado(char[] captura) {
+        for (char caracter : captura) { if (caracter != '\0') { throw new AssertionError("Se conservo un secreto."); } }
+        pruebas++;
+    }
+
+    private static final class ServicioControlado extends ServicioSesion {
+        private final Configuracion configuracion;
+        private final AtomicInteger inicios = new AtomicInteger();
+        private final AtomicInteger verificaciones = new AtomicInteger();
+        private final AtomicInteger cierres = new AtomicInteger();
+        private final AtomicInteger cargas = new AtomicInteger();
+        private volatile CountDownLatch inicio = new CountDownLatch(0);
+        private volatile CountDownLatch verificacion = new CountDownLatch(0);
+        private volatile char[] captura;
+        private volatile Sesion ultimaSesion;
+        private volatile LlavesLocales ultimasLlaves;
+        private volatile String tokenCerrado;
+        private volatile String rol = "OPERADOR";
+        private volatile int estadoMfa = 200;
+        private volatile long vigencia = 60000;
+        private volatile boolean fallarCierre;
+
+        private ServicioControlado(Configuracion configuracion) { this.configuracion = configuracion; }
+
+        @Override
+        public String iniciar(String usuario, SecretoTemporal contrasena) throws Exception {
+            fueraDeFx();
+            inicios.incrementAndGet();
+            return contrasena.usarConResultado(datos -> {
+                captura = datos;
+                if (!inicio.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo de prueba agotado."); }
+                return "referencia-de-prueba";
+            });
+        }
+
+        @Override
+        public Sesion verificar(String desafio, SecretoTemporal codigo) throws Exception {
+            fueraDeFx();
+            verificaciones.incrementAndGet();
+            return codigo.usarConResultado(datos -> {
+                captura = datos;
+                if (!verificacion.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo de prueba agotado."); }
+                if (estadoMfa != 200) {
+                    throw new ErrorSesionException(estadoMfa, estadoMfa == 422 ? "CODIGO_INCORRECTO" : "CODIGO_EXPIRADO");
+                }
+                byte[] acceso = DatosSesion.codificarAcceso("token-de-prueba", 1, "operador01", rol,
+                        System.currentTimeMillis() + vigencia);
+                try { ultimaSesion = new Sesion(DatosSesion.leerAcceso(acceso)); return ultimaSesion; }
+                finally { Arrays.fill(acceso, (byte) 0); }
+            });
+        }
+
+        @Override
+        public void cerrar(String token) throws Exception {
+            fueraDeFx();
+            tokenCerrado = token;
+            cierres.incrementAndGet();
+            if (fallarCierre) { throw new IOException("Sin conexion de prueba."); }
+        }
+
+        @Override
+        public LlavesLocales cargarLlaves() throws Exception {
+            fueraDeFx();
+            cargas.incrementAndGet();
+            ultimasLlaves = LlavesLocales.cargar(configuracion);
+            return ultimasLlaves;
+        }
+
+        private void fueraDeFx() {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("Se bloqueo el hilo de interfaz."); }
+        }
+    }
+
+    private static final class Entorno implements AutoCloseable {
+        private final Path temporal = Files.createTempDirectory("securevault-interfaz-");
+        private final ServicioControlado servicio;
+        private final SecureVaultCliente aplicacion;
+        private final Stage ventana;
+
+        private Entorno() throws Exception {
+            KeyPairGenerator generador = KeyPairGenerator.getInstance("RSA");
+            generador.initialize(2048);
+            KeyPair par = generador.generateKeyPair();
+            Files.write(temporal.resolve("privada.key"), par.getPrivate().getEncoded());
+            Files.write(temporal.resolve("publica.key"), par.getPublic().getEncoded());
+            Path archivo = temporal.resolve("cliente.properties.local");
+            Files.write(archivo, ("proxy.host=127.0.0.1\nproxy.puerto=5000\ntiempo.conexion.ms=1000"
+                    + "\ntiempo.respuesta.ms=1000\ntrama.maximo.bytes=65536\nllave.publica.servidor.ruta=publica.key"
+                    + "\nllave.privada.usuario.ruta=privada.key\n").getBytes(StandardCharsets.UTF_8));
+            servicio = new ServicioControlado(Configuracion.cargar(archivo));
+            aplicacion = fx(() -> new SecureVaultCliente(servicio));
+            ventana = fx(() -> { Stage stage = new Stage(); stage.setX(-10000); aplicacion.start(stage); return stage; });
+        }
+
+        private Node nodo(String id) { return ventana.getScene().getRoot().lookup("#" + id); }
+        private boolean existe(String id) { return nodo(id) != null; }
+        private String texto(String id) { return ((Label) nodo(id)).getText(); }
+        private void pulsar(String id) { ((Button) nodo(id)).fire(); }
+
+        private void capturarLogin() throws Exception {
+            fx(() -> {
+                ((TextField) nodo("tfUsuario")).setText("operador01");
+                Event.fireEvent(nodo("pnContrasena"), new KeyEvent(KeyEvent.KEY_TYPED, "clave", "", KeyCode.UNDEFINED,
+                        false, false, false, false));
+                pulsar("btnContinuar");
+                return null;
+            });
+        }
+
+        private void capturarMfa() throws Exception {
+            fx(() -> {
+                for (int i = 0; i < 6; i++) { pulsar("btn" + i); }
+                pulsar("btnConfirmar");
+                return null;
+            });
+        }
+
+        private void acceder() throws Exception {
+            capturarLogin();
+            esperar(() -> fx(() -> existe("btnConfirmar")));
+            capturarMfa();
+            esperar(() -> fx(() -> existe("btnCerrarSesion")));
+        }
+
+        @Override
+        public void close() throws Exception {
+            servicio.inicio.countDown();
+            servicio.verificacion.countDown();
+            fx(() -> { ventana.close(); aplicacion.stop(); return null; });
+            try (Stream<Path> archivos = Files.walk(temporal)) {
+                for (Path archivo : (Iterable<Path>) archivos.sorted(Comparator.reverseOrder())::iterator) { Files.delete(archivo); }
+            }
+        }
+    }
+}

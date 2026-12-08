@@ -128,7 +128,7 @@ public final class ServicioSesion {
                 String token = jwt.emitirAcceso(usuario, configuracion.getTokenMinutos());
                 bitacora.registrar(conexion, usuario.getId(), usuario.getUsername(),
                         "INICIO_SESION", "EXITO", "MFA_COMPLETADO");
-                return new Resultado(200, token);
+                return new Resultado(200, token, usuario, jwt.verificarAcceso(token).getExpiresAt().getTime());
             });
         } finally {
             Arrays.fill(codigo, '\0');
@@ -213,10 +213,18 @@ public final class ServicioSesion {
     public static final class Resultado {
         public final int estado;
         public final String contenido;
+        public final Usuario usuario;
+        public final long expiracion;
 
         private Resultado(int estado, String contenido) {
+            this(estado, contenido, null, 0);
+        }
+
+        private Resultado(int estado, String contenido, Usuario usuario, long expiracion) {
             this.estado = estado;
             this.contenido = contenido;
+            this.usuario = usuario;
+            this.expiracion = expiracion;
         }
     }
 

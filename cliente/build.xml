@@ -101,4 +101,21 @@
             </classpath>
         </java>
     </target>
+    <target name="verificar-sesion" depends="compile">
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="test" destdir="${build.test.classes.dir}"
+               includes="securevault/cliente/controlador/InterfazSesionTest.java"
+               source="${javac.source}" target="${javac.target}"
+               encoding="${source.encoding}" includeantruntime="false"
+               fork="true" executable="${platform.javac}">
+            <classpath path="${build.classes.dir}"/>
+        </javac>
+        <java classname="securevault.cliente.controlador.InterfazSesionTest"
+              fork="true" jvm="${platform.java}" failonerror="true" timeout="60000">
+            <classpath>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="${build.test.classes.dir}"/>
+            </classpath>
+        </java>
+    </target>
 </project>

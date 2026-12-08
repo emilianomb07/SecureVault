@@ -30,6 +30,20 @@ public final class SecretoTemporal implements AutoCloseable {
         }
     }
 
+    public synchronized <T> T usarConResultado(Operacion<T> accion) throws Exception {
+        Objects.requireNonNull(accion, "La accion es obligatoria.");
+        if (contenido == null) { throw new IllegalStateException("El secreto ya no esta disponible."); }
+        char[] secreto = contenido;
+        contenido = null;
+        try { return accion.ejecutar(secreto); }
+        finally { Arrays.fill(secreto, '\0'); }
+    }
+
+    @FunctionalInterface
+    public interface Operacion<T> {
+        T ejecutar(char[] contenido) throws Exception;
+    }
+
     @Override
     public synchronized void close() {
         if (contenido != null) {

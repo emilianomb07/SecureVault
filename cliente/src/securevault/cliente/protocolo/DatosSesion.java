@@ -131,6 +131,53 @@ public final class DatosSesion implements AutoCloseable {
         return true;
     }
 
+    public static byte[] codificarAcceso(String token, int usuario, String username, String rol, long expiracion) {
+        byte[] t = token.getBytes(StandardCharsets.UTF_8);
+        byte[] n = username.getBytes(StandardCharsets.UTF_8);
+        byte[] r = rol.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer buffer = ByteBuffer.allocate(24 + t.length + n.length + r.length);
+        buffer.putInt(t.length).put(t).putInt(usuario).putInt(n.length).put(n);
+        buffer.putInt(r.length).put(r).putLong(expiracion);
+        return buffer.array();
+    }
+
+    public static Acceso leerAcceso(byte[] contenido) throws IOException {
+        try (DataInputStream entrada = new DataInputStream(new ByteArrayInputStream(contenido))) {
+            String token = texto(entrada, 4096);
+            int usuario = entrada.readInt();
+            String username = texto(entrada, 200);
+            String rol = texto(entrada, 32);
+            long expiracion = entrada.readLong();
+            if (token.isEmpty() || usuario <= 0 || username.isEmpty() || username.length() > 50
+                    || !("OPERADOR".equals(rol) || "AUTORIZADOR".equals(rol) || "AUDITOR".equals(rol))
+                    || expiracion <= 0 || entrada.available() != 0) {
+                throw new IOException("Datos de acceso invalidos.");
+            }
+            return new Acceso(token, usuario, username, rol, expiracion);
+        }
+    }
+
+    private static String texto(DataInputStream entrada, int maximo) throws IOException {
+        return StandardCharsets.UTF_8.newDecoder().decode(
+                ByteBuffer.wrap(Mensaje.leerCampo(entrada, maximo))).toString();
+    }
+
+    public static final class Acceso {
+        public final String token;
+        public final int usuario;
+        public final String username;
+        public final String rol;
+        public final long expiracion;
+
+        private Acceso(String token, int usuario, String username, String rol, long expiracion) {
+            this.token = token;
+            this.usuario = usuario;
+            this.username = username;
+            this.rol = rol;
+            this.expiracion = expiracion;
+        }
+    }
+
     @Override
     public void close() { Arrays.fill(secreto, '\0'); }
 }

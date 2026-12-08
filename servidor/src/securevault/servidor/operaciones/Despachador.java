@@ -50,7 +50,12 @@ public final class Despachador {
                 ServicioSesion.Resultado resultado = mfa
                         ? sesiones().verificar(datos.getReferencia(), datos.getSecreto())
                         : sesiones().iniciar(datos.getReferencia(), datos.getSecreto());
-                return solicitud.responder(resultado.estado, resultado.contenido.getBytes(StandardCharsets.UTF_8));
+                byte[] respuesta = resultado.usuario != null
+                        ? DatosSesion.codificarAcceso(resultado.contenido, resultado.usuario.getId(),
+                                resultado.usuario.getUsername(), resultado.usuario.getRol(), resultado.expiracion)
+                        : resultado.contenido.getBytes(StandardCharsets.UTF_8);
+                try { return solicitud.responder(resultado.estado, respuesta); }
+                finally { Arrays.fill(respuesta, (byte) 0); }
             } catch (IOException ex) {
                 return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
             } catch (SQLException | IllegalStateException ex) {
