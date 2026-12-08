@@ -263,6 +263,19 @@ public final class Configuracion {
         return leerVariableEntorno("SV_AES_REPOSO");
     }
 
+    public byte[] getAesReposoBytes() {
+        try {
+            byte[] llave = Base64.getDecoder().decode(getAesReposo().trim());
+            if (llave.length != 16) {
+                java.util.Arrays.fill(llave, (byte) 0);
+                throw new IllegalStateException("SV_AES_REPOSO requiere exactamente 16 bytes en Base64.");
+            }
+            return llave;
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException("SV_AES_REPOSO debe estar codificado en Base64.", ex);
+        }
+    }
+
     public String getSmtpUsuario() {
         return leerVariableEntorno("SV_SMTP_USER");
     }
