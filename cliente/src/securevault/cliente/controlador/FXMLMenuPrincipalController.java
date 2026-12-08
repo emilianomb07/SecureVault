@@ -16,6 +16,8 @@ public class FXMLMenuPrincipalController {
     private Label lbEstado;
     @FXML
     private Button btnCargarLlaves;
+    @FXML
+    private Button btnNuevaOrden;
     private SecureVaultCliente aplicacion;
 
     public void configurar(SecureVaultCliente aplicacion, Sesion sesion) {
@@ -25,6 +27,9 @@ public class FXMLMenuPrincipalController {
         boolean permiteLlaves = !"AUDITOR".equals(sesion.getRol());
         btnCargarLlaves.setVisible(permiteLlaves);
         btnCargarLlaves.setManaged(permiteLlaves);
+        boolean operador = "OPERADOR".equals(sesion.getRol());
+        btnNuevaOrden.setVisible(operador);
+        btnNuevaOrden.setManaged(operador);
     }
 
     @FXML
@@ -39,6 +44,13 @@ public class FXMLMenuPrincipalController {
     private void cerrarSesion() {
         if (aplicacion != null) { aplicacion.cerrarSesion(); }
     }
+
+    @FXML
+    private void nuevaOrden() {
+        if (aplicacion != null && !btnNuevaOrden.isDisabled()) { aplicacion.abrirRegistro(); }
+    }
+
+    public void habilitarRegistro(boolean habilitado) { btnNuevaOrden.setDisable(!habilitado); }
 
     public void mostrarEstado(String mensaje) {
         btnCargarLlaves.setDisable(false);

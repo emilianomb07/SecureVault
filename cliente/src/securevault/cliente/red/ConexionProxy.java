@@ -33,10 +33,11 @@ public final class ConexionProxy {
         byte[] contenido = solicitud.codificar();
         byte[] claro = null;
         try {
-            byte[] paquete = CifradoHibrido.cifrarSolicitud(contenido, llave, publicaServidor);
             int maximo = configuracion.getTramaMaximoBytes();
+            if (contenido.length > maximo) { throw new ErrorProxyException(413); }
+            byte[] paquete = CifradoHibrido.cifrarSolicitud(contenido, llave, publicaServidor);
             if (paquete.length > maximo) {
-                throw new IOException("La solicitud supera el tamano maximo.");
+                throw new ErrorProxyException(413);
             }
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress(configuracion.getProxyHost(),

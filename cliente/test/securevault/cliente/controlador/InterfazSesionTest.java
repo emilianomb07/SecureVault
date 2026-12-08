@@ -21,6 +21,13 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TableView;
+import securevault.cliente.modelo.pojo.OrdenRegistro;
+import securevault.cliente.modelo.servicio.ServicioOrdenes;
+import securevault.cliente.modelo.servicio.ErrorOrdenException;
+import java.security.PrivateKey;
+import java.util.Collections;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.stage.Stage;
@@ -49,6 +56,9 @@ public final class InterfazSesionTest {
             probarAuditorYExpiracion();
             probarCerrarVentanaConSesion();
             probarCerrarVentanaDuranteMfa();
+            probarRegistroDeOrden();
+            probarRegistroSinPermiso();
+            probarRegistroConSesionInvalida();
             System.out.println("Pruebas de interfaz de sesion superadas: " + pruebas + ".");
         } finally { Platform.exit(); }
     }
@@ -174,6 +184,84 @@ public final class InterfazSesionTest {
         return tarea.get(5, TimeUnit.SECONDS);
     }
 
+    private static void probarRegistroDeOrden() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.acceder();
+            comprobar(fx(() -> e.nodo("btnNuevaOrden").isDisabled()), "Se habilito el registro sin llaves.");
+            e.abrirRegistro();
+            fx(() -> { e.pulsar("btnRevisar"); return null; });
+            comprobar(fx(() -> !e.texto("lbEstado").isEmpty() && !e.nodo("vbConfirmacion").isVisible()),
+                    "El formulario vacio paso a confirmacion.");
+            e.prepararOrden();
+            fx(() -> {
+                e.pulsar("btnRevisar");
+                comprobar(e.nodo("vbConfirmacion").isVisible(), "No se mostro la confirmacion.");
+                comprobar(((TextArea) e.nodo("taResumen")).getText().contains("12.50"), "No se reviso el monto canonico.");
+                e.pulsar("btnEditar");
+                comprobar(((TextField) e.nodo("tfBeneficiario")).getText().equals("Empresa | Norte"), "Editar perdio los datos.");
+                e.pulsar("btnRevisar");
+                return null;
+            });
+            e.ordenes.estado = 400;
+            e.ordenes.espera = new CountDownLatch(1);
+            fx(() -> { e.pulsar("btnEnviar"); e.pulsar("btnEnviar"); return null; });
+            esperar(() -> e.ordenes.envios.get() == 1);
+            comprobar(fx(() -> e.nodo("btnEnviar").isDisabled()), "No se bloqueo el envio duplicado de orden.");
+            e.ordenes.espera.countDown();
+            esperar(() -> fx(() -> e.texto("lbEstado").contains("firma")));
+            comprobar(fx(() -> ((TableView<?>) e.nodo("tvDocumentos")).getItems().size() == 1
+                    && !e.nodo("btnEditar").isDisabled()), "El rechazo elimino la captura.");
+            comprobar(e.ordenes.envios.get() == 1 && e.ordenes.ultima.getMonto().equals("12.50"),
+                    "Se duplico o altero el envio.");
+            e.ordenes.estado = 200;
+            fx(() -> { e.pulsar("btnEnviar"); return null; });
+            esperar(() -> fx(() -> e.existe("btnNuevaOrden") && e.texto("lbEstado").contains("42")));
+            comprobar(fx(() -> !e.nodo("btnNuevaOrden").isDisabled()), "El registro correcto descarto las llaves.");
+            fx(() -> { e.pulsar("btnNuevaOrden"); e.pulsar("btnCancelar"); return null; });
+            comprobar(fx(() -> e.existe("btnNuevaOrden")), "Cancelar no regreso al menu.");
+        }
+    }
+
+    private static void probarRegistroSinPermiso() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.servicio.rol = "AUTORIZADOR";
+            e.acceder();
+            fx(() -> { e.aplicacion.abrirRegistro(); return null; });
+            comprobar(fx(() -> !e.nodo("btnNuevaOrden").isVisible() && !e.existe("tfMonto")),
+                    "El autorizador accedio al formulario del operador.");
+        }
+    }
+
+    private static void probarRegistroConSesionInvalida() throws Exception {
+        try (Entorno e = new Entorno()) {
+            e.acceder(); e.abrirRegistro(); e.prepararOrden();
+            e.ordenes.estado = 401;
+            fx(() -> { e.pulsar("btnRevisar"); e.pulsar("btnEnviar"); return null; });
+            esperar(() -> fx(() -> e.existe("tfUsuario")));
+            comprobar(e.servicio.ultimaSesion.getToken() == null, "El error 401 conservo la sesion.");
+            try { e.servicio.ultimasLlaves.getPrivada(); throw new AssertionError("El error 401 conservo las llaves."); }
+            catch (IllegalStateException ex) { pruebas++; }
+        }
+    }
+
+    private static final class OrdenesControladas extends ServicioOrdenes {
+        private final AtomicInteger envios = new AtomicInteger();
+        private volatile CountDownLatch espera = new CountDownLatch(0);
+        private volatile int estado = 200;
+        private volatile OrdenRegistro ultima;
+
+        @Override
+        public int registrar(String token, String usuario, OrdenRegistro orden, PrivateKey privada) throws Exception {
+            if (Platform.isFxApplicationThread()) { throw new AssertionError("El registro bloqueo JavaFX."); }
+            if (token == null || privada == null) { throw new AssertionError("Faltan token o llave."); }
+            envios.incrementAndGet();
+            ultima = orden;
+            if (!espera.await(10, TimeUnit.SECONDS)) { throw new IOException("Tiempo de prueba agotado."); }
+            if (estado != 200) { throw new ErrorOrdenException(estado, "FIRMA_INVALIDA"); }
+            return 42;
+        }
+    }
+
     private static void esperar(Callable<Boolean> condicion) throws Exception {
         long limite = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!condicion.call()) {
@@ -264,6 +352,7 @@ public final class InterfazSesionTest {
         private final Path temporal = Files.createTempDirectory("securevault-interfaz-");
         private final ServicioControlado servicio;
         private final SecureVaultCliente aplicacion;
+        private final OrdenesControladas ordenes = new OrdenesControladas();
         private final Stage ventana;
 
         private Entorno() throws Exception {
@@ -277,7 +366,7 @@ public final class InterfazSesionTest {
                     + "\ntiempo.respuesta.ms=1000\ntrama.maximo.bytes=65536\nllave.publica.servidor.ruta=publica.key"
                     + "\nllave.privada.usuario.ruta=privada.key\n").getBytes(StandardCharsets.UTF_8));
             servicio = new ServicioControlado(Configuracion.cargar(archivo));
-            aplicacion = fx(() -> new SecureVaultCliente(servicio));
+            aplicacion = fx(() -> new SecureVaultCliente(servicio, ordenes));
             ventana = fx(() -> { Stage stage = new Stage(); stage.setX(-10000); aplicacion.start(stage); return stage; });
         }
 
@@ -311,10 +400,32 @@ public final class InterfazSesionTest {
             esperar(() -> fx(() -> existe("btnCerrarSesion")));
         }
 
+        private void abrirRegistro() throws Exception {
+            fx(() -> { pulsar("btnCargarLlaves"); return null; });
+            esperar(() -> fx(() -> !nodo("btnNuevaOrden").isDisabled()));
+            fx(() -> { pulsar("btnNuevaOrden"); return null; });
+        }
+
+        private void prepararOrden() throws Exception {
+            Path archivo = temporal.resolve("respaldo.pdf");
+            Files.write(archivo, "%PDF-1.4".getBytes(StandardCharsets.US_ASCII));
+            fx(() -> {
+                ((TextField) nodo("tfMonto")).setText("12.5");
+                ((TextField) nodo("tfBeneficiario")).setText("Empresa | Norte");
+                ((TextArea) nodo("taDescripcion")).setText("Compra mensual");
+                java.lang.reflect.Field campo = SecureVaultCliente.class.getDeclaredField("registro");
+                campo.setAccessible(true);
+                ((FXMLRegistrarOrdenController) campo.get(aplicacion)).agregarDocumentos(Collections.singletonList(archivo));
+                return null;
+            });
+            esperar(() -> fx(() -> ((TableView<?>) nodo("tvDocumentos")).getItems().size() == 1));
+        }
+
         @Override
         public void close() throws Exception {
             servicio.inicio.countDown();
             servicio.verificacion.countDown();
+            ordenes.espera.countDown();
             fx(() -> { ventana.close(); aplicacion.stop(); return null; });
             try (Stream<Path> archivos = Files.walk(temporal)) {
                 for (Path archivo : (Iterable<Path>) archivos.sorted(Comparator.reverseOrder())::iterator) { Files.delete(archivo); }

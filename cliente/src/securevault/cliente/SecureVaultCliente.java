@@ -1,6 +1,10 @@
 package securevault.cliente;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.security.PrivateKey;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -18,6 +22,11 @@ import javafx.stage.Stage;
 import securevault.cliente.controlador.FXMLInicioSesionController;
 import securevault.cliente.controlador.FXMLVerificacionMFAController;
 import securevault.cliente.controlador.FXMLMenuPrincipalController;
+import securevault.cliente.controlador.FXMLRegistrarOrdenController;
+import securevault.cliente.modelo.pojo.DocumentoAdjunto;
+import securevault.cliente.modelo.pojo.OrdenRegistro;
+import securevault.cliente.modelo.servicio.ServicioOrdenes;
+import securevault.cliente.modelo.servicio.ErrorOrdenException;
 import securevault.cliente.modelo.pojo.Sesion;
 import securevault.cliente.modelo.servicio.ServicioSesion;
 import securevault.cliente.modelo.servicio.ErrorSesionException;
@@ -28,12 +37,14 @@ import securevault.cliente.seguridad.SecretoTemporal;
 public class SecureVaultCliente extends Application {
 
     private final ServicioSesion servicio;
+    private final ServicioOrdenes servicioOrdenes;
     private final ExecutorService tareas = Executors.newSingleThreadExecutor();
     private final PauseTransition expiracion = new PauseTransition();
     private Stage ventana;
     private FXMLInicioSesionController login;
     private FXMLVerificacionMFAController mfa;
     private FXMLMenuPrincipalController menu;
+    private FXMLRegistrarOrdenController registro;
     private Sesion sesion;
     private LlavesLocales llaves;
     private String desafio;
@@ -42,7 +53,12 @@ public class SecureVaultCliente extends Application {
 
     public SecureVaultCliente() { this(new ServicioSesion()); }
 
-    public SecureVaultCliente(ServicioSesion servicio) { this.servicio = servicio; }
+    public SecureVaultCliente(ServicioSesion servicio) { this(servicio, new ServicioOrdenes()); }
+
+    public SecureVaultCliente(ServicioSesion servicio, ServicioOrdenes servicioOrdenes) {
+        this.servicio = servicio;
+        this.servicioOrdenes = servicioOrdenes;
+    }
 
     @Override
     public void start(Stage stage) throws IOException {
@@ -63,14 +79,19 @@ public class SecureVaultCliente extends Application {
         login.mostrarEstado(mensaje);
         mfa = null;
         menu = null;
+        if (registro != null) { registro.limpiar(); registro = null; }
         mostrar(vista, "Iniciar sesión", 480, 500);
     }
 
     private void mostrar(Parent vista, String titulo, int alto, int minimo) {
+        mostrar(vista, titulo, 480, alto, minimo);
+    }
+
+    private void mostrar(Parent vista, String titulo, int ancho, int alto, int minimo) {
         ventana.setTitle("SecureVault - " + titulo);
-        ventana.setMinWidth(400);
+        ventana.setMinWidth(ancho == 480 ? 400 : 620);
         ventana.setMinHeight(minimo);
-        ventana.setScene(new Scene(vista, 480, alto));
+        ventana.setScene(new Scene(vista, ancho, alto));
         ventana.sizeToScene();
     }
 
@@ -114,16 +135,10 @@ public class SecureVaultCliente extends Application {
                 return;
             }
             try {
-                FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLMenuPrincipal.fxml"));
-                Parent vista = cargador.load();
-                versionVista++;
                 sesion = acceso;
                 desafio = null;
                 actual.limpiarCodigo();
-                menu = cargador.getController();
-                menu.configurar(this, sesion);
-                mfa = null;
-                mostrar(vista, "Menú principal", 360, 400);
+                mostrarMenu("");
                 expiracion.setDuration(Duration.millis(Math.max(1, sesion.getExpiracion() - System.currentTimeMillis())));
                 expiracion.setOnFinished(evento -> {
                     limpiarSesion();
@@ -131,6 +146,7 @@ public class SecureVaultCliente extends Application {
                 });
                 expiracion.playFromStart();
             } catch (IOException ex) {
+                sesion = null;
                 descartarSesion(acceso);
                 actual.mostrarEstado("No se pudo abrir el menú. Inicia sesión nuevamente.");
             }
@@ -157,6 +173,7 @@ public class SecureVaultCliente extends Application {
         ejecutar(servicio::cargarLlaves, cargadas -> {
             if (llaves != null) { llaves.close(); }
             llaves = cargadas;
+            actual.habilitarRegistro("OPERADOR".equals(sesion.getRol()));
             actual.mostrarEstado("Llaves cargadas.");
         }, ex -> actual.mostrarEstado("No se pudieron cargar las llaves. Revisa su configuración y formato."),
                 LlavesLocales::close);
@@ -173,10 +190,95 @@ public class SecureVaultCliente extends Application {
                 resultado -> { });
     }
 
+    private void mostrarMenu(String mensaje) throws IOException {
+        FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLMenuPrincipal.fxml"));
+        Parent vista = cargador.load();
+        versionVista++;
+        if (registro != null) { registro.limpiar(); registro = null; }
+        menu = cargador.getController();
+        menu.configurar(this, sesion);
+        menu.habilitarRegistro(llaves != null && "OPERADOR".equals(sesion.getRol()));
+        menu.mostrarEstado(mensaje.isEmpty() && llaves == null && "OPERADOR".equals(sesion.getRol())
+                ? "Carga tus llaves para registrar una orden." : mensaje);
+        mfa = null;
+        mostrar(vista, "Menú principal", 400, 440);
+    }
+
+    private boolean puedeRegistrar() {
+        return sesion != null && sesion.estaVigente() && "OPERADOR".equals(sesion.getRol()) && llaves != null;
+    }
+
+    public void abrirRegistro() {
+        if (!puedeRegistrar()) { return; }
+        try {
+            FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLRegistrarOrden.fxml"));
+            Parent vista = cargador.load();
+            versionVista++;
+            registro = cargador.getController();
+            registro.configurar(this);
+            mostrar(vista, "Registrar orden", 720, 700, 560);
+        } catch (IOException ex) { menu.mostrarEstado("No se pudo abrir el registro de órdenes."); }
+    }
+
+    public void leerDocumentos(List<Path> rutas) {
+        if (registro == null || !puedeRegistrar()) { return; }
+        FXMLRegistrarOrdenController actual = registro;
+        long version = versionVista;
+        ejecutar(() -> {
+            List<DocumentoAdjunto> nuevos = new ArrayList<>();
+            for (Path ruta : rutas) {
+                if (cerrada || version != versionVista) { return null; }
+                nuevos.add(DocumentoAdjunto.cargar(ruta));
+            }
+            return nuevos;
+        }, actual::incorporarDocumentos, ex -> actual.mostrarEstado(ex instanceof IllegalArgumentException
+                ? ex.getMessage() : "No se pudieron leer los documentos seleccionados."), nuevos -> { });
+    }
+
+    public void registrarOrden(OrdenRegistro orden) {
+        if (registro == null || !puedeRegistrar()) { return; }
+        FXMLRegistrarOrdenController actual = registro;
+        String token = sesion.getToken();
+        String usuario = sesion.getUsername();
+        PrivateKey privada = llaves.getPrivada();
+        long version = versionVista;
+        ejecutar(() -> {
+            if (cerrada || version != versionVista) { return null; }
+            return servicioOrdenes.registrar(token, usuario, orden, privada);
+        }, id -> {
+            try { mostrarMenu("Orden " + id + " registrada correctamente."); }
+            catch (IOException ex) { actual.mostrarEstado("La orden " + id + " se registró, pero no se pudo abrir el menú."); }
+        }, ex -> {
+            if (ex instanceof ErrorOrdenException && ((ErrorOrdenException) ex).getEstado() == 401) {
+                limpiarSesion();
+                volverAlInicio(ex.getMessage());
+            } else if (ex instanceof ErrorProxyException && ((ErrorProxyException) ex).getCodigo() == 413) {
+                actual.mostrarEstado("La orden supera el tamaño total permitido. Reduce los documentos adjuntos.");
+            } else if (ex instanceof ErrorOrdenException) {
+                actual.mostrarEstado(ex.getMessage());
+            } else if (ex instanceof ErrorProxyException && ((ErrorProxyException) ex).getCodigo() == 429) {
+                actual.mostrarEstado(mensaje(ex));
+            } else {
+                actual.mostrarEstado("No se pudo confirmar el registro. Verifica si se guardó antes de enviarlo nuevamente.");
+            }
+        }, id -> { });
+    }
+
+    public void cancelarRegistro() {
+        if (sesion == null || !sesion.estaVigente()) {
+            limpiarSesion();
+            volverAlInicio("La sesión expiró. Inicia sesión nuevamente.");
+            return;
+        }
+        try { mostrarMenu(""); }
+        catch (IOException ex) { registro.mostrarEstado("No se pudo abrir el menú."); }
+    }
+
     private void limpiarSesion() {
         expiracion.stop();
         if (llaves != null) { llaves.close(); llaves = null; }
         if (sesion != null) { sesion.close(); sesion = null; }
+        if (registro != null) { registro.limpiar(); }
     }
 
     private void volverAlInicio(String mensaje) {

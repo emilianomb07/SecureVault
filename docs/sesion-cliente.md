@@ -1,7 +1,8 @@
 # Sesion del cliente
 
 El cliente integra login, MFA, menu por rol, carga local de llaves y cierre con
-revocacion. No incorpora todavia las pantallas de ordenes o auditoria.
+revocacion. El registro de ordenes del operador se describe en `registro-orden.md`.
+Consulta, resolucion y auditoria se incorporaran en los siguientes incrementos.
 
 ## Recorrido
 
@@ -16,7 +17,8 @@ revocacion. No incorpora todavia las pantallas de ordenes o auditoria.
    El registro de un intento cancelado queda sujeto a su expiracion en el servidor.
 6. El acceso exitoso crea `modelo.pojo.Sesion` con los datos devueltos por el servidor.
    El menu muestra usuario y rol. Operador y autorizador tienen Cargar llaves;
-   todos tienen Cerrar sesion. Las opciones de negocio se incorporaran con sus CU.
+   todos tienen Cerrar sesion. El operador tiene Nueva orden, habilitada despues
+   de cargar sus llaves. Las demas opciones de negocio se incorporaran con sus CU.
 
 La red y la carga de archivos se ejecutan fuera del hilo JavaFX. Los botones de
 envio se deshabilitan durante la solicitud; cancelar MFA sigue disponible.
@@ -31,24 +33,32 @@ y revocacion antes de aceptar operaciones protegidas.
 
 ## Respuesta de acceso
 
-La respuesta 200 de `VERIFICAR_MFA` incluye datos binarios, en este orden:
+La respuesta 200 de `VERIFICAR_MFA` contiene texto UTF-8 con cinco campos
+codificados individualmente en Base64 y separados por `|`, en este orden:
+
+```text
+Base64(token)|Base64(idUsuario)|Base64(username)|Base64(rol)|Base64(expiracion)
+```
 
 | Campo | Codificacion |
 |---|---|
-| Token | Longitud de 32 bits y UTF-8, hasta 4096 bytes |
-| Id de usuario | Entero de 32 bits positivo |
-| Username | Longitud y UTF-8, hasta 50 caracteres y 200 bytes |
-| Rol | Longitud y UTF-8, hasta 32 bytes |
-| Expiracion | Entero de 64 bits, milisegundos desde epoch |
+| Token | Texto UTF-8 en Base64, hasta 4096 bytes decodificados |
+| Id de usuario | Texto decimal positivo en Base64 |
+| Username | Texto UTF-8 en Base64, hasta 50 caracteres y 200 bytes decodificados |
+| Rol | Texto UTF-8 en Base64: OPERADOR, AUTORIZADOR o AUDITOR |
+| Expiracion | Texto decimal en Base64, milisegundos desde epoch |
 
-Se utiliza big-endian, como el resto del protocolo. No se permiten datos sobrantes.
+No se permiten campos faltantes o separadores adicionales. Base64 evita que un
+`|` dentro de un valor se confunda con los separadores del protocolo.
 `DatosSesion` tiene la misma implementacion en cliente y servidor. El cliente no
 decodifica el JWT para obtener identidad o rol ni necesita el secreto de firma.
 La informacion llega por la respuesta cifrada del servidor. El rol mostrado en
 la interfaz nunca sustituye la autorizacion del servidor.
 
-Este cuerpo sustituye al JWT UTF-8 aislado del incremento anterior: cliente y
-servidor deben actualizarse juntos. Las respuestas 202 y de error siguen siendo UTF-8.
+Cliente y servidor deben utilizar este mismo formato. Las respuestas 202 y de
+error siguen siendo texto UTF-8. El prefijo de longitud de la trama TCP se conserva
+segun `protocolo.md`; el contenido descrito aqui usa separadores, sin longitudes
+binarias por campo.
 
 ## Cierre
 
@@ -56,7 +66,8 @@ servidor deben actualizarse juntos. Las respuestas 202 y de error siguen siendo 
 el token y, en una transaccion, inserta su `jti` en `tokens_revocados` y el evento
 encadenado de cierre en la bitacora. El fallo de bitacora revierte la revocacion.
 Una confirmacion devuelve 200 con `SESION_CERRADA`. Un token invalido, expirado,
-de MFA o ya revocado devuelve 401 con `SESION_INVALIDA`.
+de MFA o ya revocado devuelve 401 con `TOKEN_INVALIDO`, `TOKEN_EXPIRADO` o
+`TOKEN_REVOCADO`, segun corresponda.
 
 El cliente descarta primero su sesion y las llaves y regresa al login. Si el
 servidor responde 401, el token ya no es util para acceso y la salida termina.

@@ -78,6 +78,7 @@ public final class AutenticacionTest {
             probarDesafios(e);
             probarConcurrencia(e);
             probarFalloCorreo(e);
+            probarRegistroOrden(e);
             probarBitacora(e);
             probarFalloBitacora(e);
             probarSesionClienteYCierre(e);
@@ -275,6 +276,75 @@ public final class AutenticacionTest {
         }
         comprobar(eventos >= 10, "No se registraron los eventos de autenticacion.");
         comprobar(e.correo.envios > 0, "No se ejercito el envio controlado.");
+    }
+
+    private static void probarRegistroOrden(Entorno e) throws Exception {
+        securevault.cliente.configuracion.Configuracion clienteConfig = securevault.cliente.configuracion.Configuracion.cargar(
+                e.temporal.resolve("cliente.properties.local"));
+        securevault.cliente.modelo.servicio.ServicioSesion sesionesCliente =
+                new securevault.cliente.modelo.servicio.ServicioSesion(clienteConfig);
+        String desafio = sesionesCliente.iniciar(e.username, new securevault.cliente.seguridad.SecretoTemporal(e.contrasena));
+        securevault.cliente.modelo.pojo.Sesion sesion = sesionesCliente.verificar(desafio,
+                new securevault.cliente.seguridad.SecretoTemporal(e.correo.codigo));
+        try (securevault.cliente.seguridad.LlavesLocales llaves = securevault.cliente.seguridad.LlavesLocales.cargar(clienteConfig)) {
+            securevault.cliente.modelo.servicio.ServicioOrdenes cliente =
+                    new securevault.cliente.modelo.servicio.ServicioOrdenes(clienteConfig);
+            byte[] contenido = "%PDF-1.4 prueba".getBytes(StandardCharsets.US_ASCII);
+            securevault.cliente.modelo.pojo.DocumentoAdjunto doc =
+                    new securevault.cliente.modelo.pojo.DocumentoAdjunto("respaldo.pdf", contenido);
+            securevault.cliente.modelo.pojo.OrdenRegistro orden = new securevault.cliente.modelo.pojo.OrdenRegistro(
+                    "1250.5", "Proveedor | Norte", "Compra\nmensual", java.util.Collections.singletonList(doc));
+            int id = cliente.registrar(sesion.getToken(), sesion.getUsername(), orden, llaves.getPrivada());
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement(
+                    "SELECT id_solicitante, estado, monto_cifrado, beneficiario_cifrado FROM ordenes WHERE id_orden = ?")) {
+                q.setInt(1, id);
+                try (ResultSet r = q.executeQuery()) {
+                    comprobar(r.next() && r.getInt(1) == e.idUsuario && r.getString(2).equals("PENDIENTE"),
+                            "La orden no se guardo para el usuario autenticado.");
+                    byte[] llave = e.configuracion.getAesReposoBytes();
+                    try (securevault.servidor.seguridad.CifradoReposo cifrado = new securevault.servidor.seguridad.CifradoReposo(llave)) {
+                        comprobar(!r.getString(3).equals("1250.50") && cifrado.descifrar(r.getString(3)).equals("1250.50")
+                                && cifrado.descifrar(r.getString(4)).equals("Proveedor | Norte"),
+                                "Los campos sensibles no se conservaron cifrados.");
+                    } finally { Arrays.fill(llave, (byte) 0); }
+                }
+                try (PreparedStatement documentos = c.prepareStatement("SELECT nombre, tipo, contenido FROM documentos WHERE id_orden = ?")) {
+                    documentos.setInt(1, id);
+                    try (ResultSet r = documentos.executeQuery()) {
+                        comprobar(r.next() && r.getString(1).equals("respaldo.pdf") && r.getString(2).equals("pdf")
+                                && Arrays.equals(r.getBytes(3), contenido) && !r.next(), "El respaldo no se guardo correctamente.");
+                    }
+                }
+            }
+            java.security.PrivateKey incorrecta = securevault.cliente.protocolo.Llaves.cargarPrivada(e.temporal.resolve("privada.key"));
+            try {
+                cliente.registrar(sesion.getToken(), sesion.getUsername(), orden, incorrecta);
+                throw new AssertionError("Se acepto una orden firmada con otra llave.");
+            } catch (securevault.cliente.modelo.servicio.ErrorOrdenException ex) {
+                comprobar(ex.getEstado() == 400, "La firma incorrecta produjo un error inesperado.");
+            }
+            byte[] grande = new byte[2097152];
+            System.arraycopy(contenido, 0, grande, 0, contenido.length);
+            securevault.cliente.modelo.pojo.OrdenRegistro excedida = new securevault.cliente.modelo.pojo.OrdenRegistro(
+                    "1", "A", "B", java.util.Collections.singletonList(new securevault.cliente.modelo.pojo.DocumentoAdjunto("grande.pdf", grande)));
+            try {
+                cliente.registrar(sesion.getToken(), sesion.getUsername(), excedida, llaves.getPrivada());
+                throw new AssertionError("No se respeto el maximo de trama configurado en el cliente.");
+            } catch (securevault.cliente.red.ErrorProxyException ex) {
+                comprobar(ex.getCodigo() == 413, "El exceso de tamano no se informo como 413.");
+            } finally { Arrays.fill(grande, (byte) 0); }
+            sesionesCliente.cerrar(sesion.getToken());
+            try {
+                cliente.registrar(sesion.getToken(), sesion.getUsername(), orden, llaves.getPrivada());
+                throw new AssertionError("Se registro una orden con un token revocado.");
+            } catch (securevault.cliente.modelo.servicio.ErrorOrdenException ex) {
+                comprobar(ex.getEstado() == 401, "No se propago el rechazo de sesion al cliente.");
+            }
+            try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("SELECT COUNT(*) FROM ordenes WHERE id_solicitante = ?")) {
+                q.setInt(1, e.idUsuario);
+                try (ResultSet r = q.executeQuery()) { r.next(); comprobar(r.getInt(1) == 1, "Los rechazos crearon ordenes adicionales."); }
+            }
+        } finally { sesion.close(); }
     }
 
     private static void probarFalloBitacora(Entorno e) throws Exception {
@@ -507,15 +577,20 @@ public final class AutenticacionTest {
             KeyPair par = generador.generateKeyPair();
             Files.write(temporal.resolve("privada.key"), par.getPrivate().getEncoded());
             Files.write(temporal.resolve("publica.key"), par.getPublic().getEncoded());
-            Files.write(temporal.resolve("usuario.key"), generador.generateKeyPair().getPrivate().getEncoded());
+            KeyPair usuarioLlaves = generador.generateKeyPair();
+            Files.write(temporal.resolve("usuario.key"), usuarioLlaves.getPrivate().getEncoded());
             new java.security.SecureRandom().nextBytes(secretoJwt);
             byte[] psk = new byte[32];
             new java.security.SecureRandom().nextBytes(psk);
+            byte[] reposo = new byte[16];
+            new java.security.SecureRandom().nextBytes(reposo);
             String entorno = "SV_ACCESS_KEY_ID=prueba\nSV_PSK=" + Base64.getEncoder().encodeToString(psk)
+                    + "\nSV_AES_REPOSO=" + Base64.getEncoder().encodeToString(reposo)
                     + "\nSV_JWT_SECRET=" + Base64.getEncoder().encodeToString(secretoJwt)
                     + "\nSV_DB_PASSWORD=" + propiedades.getProperty("bd.password")
                     + "\nSV_SMTP_USER=prueba@example.invalid\nSV_SMTP_PASSWORD=prueba\n";
             Arrays.fill(psk, (byte) 0);
+            Arrays.fill(reposo, (byte) 0);
             Files.write(temporal.resolve(".env"), entorno.getBytes(StandardCharsets.UTF_8));
             int puerto;
             try (ServerSocket reserva = new ServerSocket(0)) { puerto = reserva.getLocalPort(); }
@@ -524,7 +599,8 @@ public final class AutenticacionTest {
             String config = "ip.escucha=127.0.0.1\npuerto=" + puerto + "\ntrama.maximo.bytes=65536"
                     + "\nbd.url=" + url + "\nbd.usuario=" + propiedades.getProperty("bd.usuario")
                     + "\ntoken.minutos=4\ncodigo.minutos=5\ncodigo.intentos=3\nsmtp.host=127.0.0.1\nsmtp.puerto="
-                    + smtp + "\nsmtp.seguridad=SSL\nllave.privada.servidor.ruta=privada.key\n";
+                    + smtp + "\nsmtp.seguridad=SSL\nllave.privada.servidor.ruta=privada.key\n"
+                    + "llave.publica." + username + "=" + Base64.getEncoder().encodeToString(usuarioLlaves.getPublic().getEncoded()) + "\n";
             Path archivoServidor = temporal.resolve("servidor.properties.local");
             Files.write(archivoServidor, config.getBytes(StandardCharsets.UTF_8));
             configuracion = Configuracion.cargar(archivoServidor);
@@ -606,6 +682,12 @@ public final class AutenticacionTest {
             Arrays.fill(correo.codigo, '\0');
             try (Connection c = admin(); Statement q = c.createStatement()) {
                 q.executeUpdate("DELETE FROM bitacora_seguridad");
+                try (PreparedStatement borrarDocs = c.prepareStatement(
+                        "DELETE d FROM documentos d JOIN ordenes o ON d.id_orden = o.id_orden WHERE o.id_solicitante = ?");
+                     PreparedStatement borrarOrdenes = c.prepareStatement("DELETE FROM ordenes WHERE id_solicitante = ?")) {
+                    borrarDocs.setInt(1, idUsuario); borrarDocs.executeUpdate();
+                    borrarOrdenes.setInt(1, idUsuario); borrarOrdenes.executeUpdate();
+                }
                 try (PreparedStatement borrar = c.prepareStatement("DELETE FROM tokens_revocados WHERE id_usuario = ?")) {
                     borrar.setInt(1, idUsuario); borrar.executeUpdate();
                 }
