@@ -1,7 +1,7 @@
 # Registro de ordenes en el cliente
 
-Implementa la captura y el envio de CU04. Consulta y resolucion de ordenes quedan
-para los siguientes incrementos. Se conserva el protocolo con `|` y Base64.
+Implementa la captura y el envio de CU04. Consulta y resolucion se describen en
+`consulta-ordenes.md` y `resolucion-orden.md`. Se conserva el protocolo con `|` y Base64.
 
 ## Uso
 

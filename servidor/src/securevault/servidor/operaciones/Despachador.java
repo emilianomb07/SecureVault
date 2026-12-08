@@ -13,6 +13,7 @@ import securevault.servidor.datos.ConexionBD;
 import securevault.servidor.protocolo.DatosSesion;
 import securevault.servidor.protocolo.Mensaje;
 import securevault.servidor.protocolo.DatosResolucion;
+import securevault.servidor.protocolo.DatosBitacora;
 
 public final class Despachador {
 
@@ -90,6 +91,7 @@ public final class Despachador {
             }
         }
         if ("RESOLVER_ORDEN".equals(op)) { return atenderResolucion(solicitud); }
+        if ("CONSULTAR_BITACORA".equals(op)) { return atenderBitacora(solicitud); }
         if ("REGISTRAR_ORDEN".equals(op)
                 || "CONSULTAR_ORDENES".equals(op)
                 || "OBTENER_DETALLE".equals(op)
@@ -98,6 +100,28 @@ public final class Despachador {
             return atenderOrden(solicitud, op);
         }
         return solicitud.responder(404, new byte[0]);
+    }
+
+    private Mensaje atenderBitacora(Mensaje solicitud) {
+        byte[] contenido = solicitud.getDatos();
+        try {
+            Autorizacion auth = autorizar(DatosBitacora.leerToken(contenido), "AUDITOR");
+            if (!auth.esValida()) {
+                return solicitud.responder(auth.estadoError, auth.codigoError.getBytes(StandardCharsets.UTF_8));
+            }
+            try {
+                byte[] datos = new ServicioBitacora(ConexionBD.obtenerInstancia(configuracion))
+                        .consultar(configuracion.getRespuestaMaximoBytes());
+                try { return solicitud.responder(200, datos); }
+                finally { Arrays.fill(datos, (byte) 0); }
+            } catch (IOException ex) {
+                return solicitud.responder(413, "BITACORA_DEMASIADO_GRANDE".getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException ex) {
+            return solicitud.responder(400, "DATOS_INVALIDOS".getBytes(StandardCharsets.UTF_8));
+        } catch (SQLException | IllegalStateException ex) {
+            return solicitud.responder(503, "SERVICIO_NO_DISPONIBLE".getBytes(StandardCharsets.UTF_8));
+        } finally { Arrays.fill(contenido, (byte) 0); }
     }
 
     private Mensaje atenderOrden(Mensaje solicitud, String op) {

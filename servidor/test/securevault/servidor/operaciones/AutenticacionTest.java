@@ -46,6 +46,9 @@ import securevault.cliente.protocolo.Firmas;
 import securevault.cliente.modelo.pojo.Decision;
 import securevault.cliente.modelo.pojo.Sesion;
 import securevault.cliente.modelo.servicio.ErrorOrdenException;
+import securevault.cliente.modelo.servicio.ServicioBitacora;
+import securevault.cliente.modelo.servicio.ErrorBitacoraException;
+import securevault.cliente.modelo.pojo.RegistroBitacora;
 import securevault.cliente.seguridad.SecretoTemporal;
 import securevault.servidor.protocolo.DatosResolucion;
 import securevault.cliente.red.ConexionProxy;
@@ -79,6 +82,7 @@ public final class AutenticacionTest {
         try (Entorno e = new Entorno(Paths.get(ruta))) {
             probarCorreoTLS(e);
             probarCredenciales(e);
+            probarConsultaBitacora(e);
             probarFlujoCompleto(e);
             probarIntentos(e);
             probarExpiracion(e);
@@ -132,6 +136,101 @@ public final class AutenticacionTest {
                 "Se aceptaron credenciales provisionales.");
         Arrays.fill(sal, (byte) 0);
         Arrays.fill(derivado, (byte) 0);
+    }
+
+    private static void probarConsultaBitacora(Entorno e) throws Exception {
+        securevault.cliente.configuracion.Configuracion config = securevault.cliente.configuracion.Configuracion.cargar(
+                e.temporal.resolve("cliente.properties.local"));
+        securevault.cliente.modelo.servicio.ServicioSesion acceso = new securevault.cliente.modelo.servicio.ServicioSesion(config);
+        ServicioBitacora cliente = new ServicioBitacora(config);
+        for (int rol = 1; rol <= 2; rol++) {
+            cambiarRol(e, rol);
+            String referencia = acceso.iniciar(e.username, new SecretoTemporal(e.contrasena));
+            try (Sesion sesion = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo))) {
+                try { cliente.consultar(sesion.getToken()); throw new AssertionError("Un rol ajeno consulto la bitacora."); }
+                catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 403, "No se comprobo el rol en el servidor."); }
+                acceso.cerrar(sesion.getToken());
+            }
+        }
+        cambiarRol(e, 3);
+        String referencia = acceso.iniciar(e.username, new SecretoTemporal(e.contrasena));
+        try (Sesion auditor = acceso.verificar(referencia, new SecretoTemporal(e.correo.codigo))) {
+            Bitacora bitacora = new Bitacora();
+            ConexionBD bd = ConexionBD.obtenerInstancia(e.configuracion);
+            bitacora.transaccion(bd, c -> {
+                bitacora.registrar(c, null, "Usuario | á", "PRUEBA_CONSULTA", "ORDEN:42", "ERROR", "Detalle | completo\nSegunda línea");
+                return null;
+            });
+            java.util.List<RegistroBitacora> registros = cliente.consultar(auditor.getToken());
+            int leidos = 0;
+            long ultimo = 0;
+            try (Connection c = e.admin(); Statement q = c.createStatement();
+                 ResultSet r = q.executeQuery("SELECT * FROM bitacora_seguridad ORDER BY id_evento ASC")) {
+                while (r.next()) {
+                    RegistroBitacora registro = registros.get(leidos++);
+                    int usuario = r.getInt("id_usuario");
+                    Integer idUsuario = r.wasNull() ? null : usuario;
+                    if (registro.getIdEvento() <= ultimo || registro.getIdEvento() != r.getLong("id_evento")
+                            || !java.util.Objects.equals(registro.getIdUsuario(), idUsuario)
+                            || !registro.getFechaEvento().equals(r.getString("fecha_evento"))
+                            || !registro.getUsernameActor().equals(r.getString("username_actor"))
+                            || !registro.getAccion().equals(r.getString("accion"))
+                            || !registro.getRecurso().equals(r.getString("recurso"))
+                            || !registro.getResultado().equals(r.getString("resultado"))
+                            || !registro.getDetalle().equals(r.getString("detalle"))
+                            || !registro.getHashAnterior().equals(r.getString("hash_anterior"))
+                            || !registro.getHashActual().equals(r.getString("hash_actual"))) {
+                        throw new AssertionError("La consulta no coincide con todos los datos almacenados.");
+                    }
+                    ultimo = registro.getIdEvento();
+                }
+            }
+            comprobar(leidos == registros.size() && leidos > 0, "La consulta omitio registros.");
+            comprobar(cliente.consultar(auditor.getToken()).size() == leidos, "Consultar bitacora altero los registros.");
+            RegistroBitacora prueba = registros.get(registros.size() - 1);
+            comprobar(prueba.getIdUsuario() == null && prueba.getUsernameActor().equals("Usuario | á")
+                    && prueba.getDetalle().equals("Detalle | completo\nSegunda línea"), "Se perdieron valores nulos o caracteres especiales.");
+            for (byte[] datos : new byte[][] {new byte[0], "%%%".getBytes(StandardCharsets.US_ASCII),
+                    "YQ==|Yg==".getBytes(StandardCharsets.US_ASCII)}) {
+                try (Mensaje respuesta = e.enviar("CONSULTAR_BITACORA", datos)) {
+                    comprobar(respuesta.getEstado() == 400, "El servidor acepto campos inesperados en la consulta.");
+                }
+            }
+            final long ultimoAnterior = ultimo;
+            try {
+                String detalle = String.join("", java.util.Collections.nCopies(500, "á"));
+                bitacora.transaccion(bd, c -> {
+                    for (int i = 0; i < 60; i++) {
+                        bitacora.registrar(c, null, "prueba_tamano", "PRUEBA_TAMANO", "BITACORA", "EXITO", detalle);
+                    }
+                    return null;
+                });
+                try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se devolvio una bitacora excesiva o parcial."); }
+                catch (ErrorBitacoraException ex) {
+                    comprobar(ex.getEstado() == 413 && ex.getCodigo().equals("BITACORA_DEMASIADO_GRANDE"),
+                            "No se informo el exceso del paquete completo.");
+                }
+            } finally {
+                try (Connection c = e.admin(); PreparedStatement q = c.prepareStatement("DELETE FROM bitacora_seguridad WHERE id_evento>?")) {
+                    q.setLong(1, ultimoAnterior); q.executeUpdate();
+                }
+            }
+            comprobar(cliente.consultar(auditor.getToken()).size() == leidos, "El exceso de tamano impidio volver a consultar.");
+            try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                q.execute("REVOKE SELECT ON securevault_pruebas.bitacora_seguridad FROM 'sv_mfa_pruebas'@'localhost'");
+            }
+            try {
+                try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se oculto el fallo de acceso a la BD."); }
+                catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 503, "El fallo de consulta no produjo 503."); }
+            } finally {
+                try (Connection c = e.admin(); Statement q = c.createStatement()) {
+                    q.execute("GRANT SELECT ON securevault_pruebas.bitacora_seguridad TO 'sv_mfa_pruebas'@'localhost'");
+                }
+            }
+            acceso.cerrar(auditor.getToken());
+            try { cliente.consultar(auditor.getToken()); throw new AssertionError("Se consulto con un token revocado."); }
+            catch (ErrorBitacoraException ex) { comprobar(ex.getEstado() == 401, "No se rechazo la sesion revocada."); }
+        } finally { cambiarRol(e, 1); }
     }
 
     private static void probarFlujoCompleto(Entorno e) throws Exception {
@@ -861,7 +960,7 @@ public final class AutenticacionTest {
             try (ServerSocket reserva = new ServerSocket(0)) { puerto = reserva.getLocalPort(); }
             int smtp;
             try (ServerSocket reserva = new ServerSocket(0)) { smtp = reserva.getLocalPort(); }
-            String config = "ip.escucha=127.0.0.1\npuerto=" + puerto + "\ntrama.maximo.bytes=65536"
+            String config = "ip.escucha=127.0.0.1\npuerto=" + puerto + "\ntrama.maximo.bytes=65536\nrespuesta.maximo.bytes=65536"
                     + "\nbd.url=" + url + "\nbd.usuario=" + propiedades.getProperty("bd.usuario")
                     + "\ntoken.minutos=4\ncodigo.minutos=5\ncodigo.intentos=3\nsmtp.host=127.0.0.1\nsmtp.puerto="
                     + smtp + "\nsmtp.seguridad=SSL\nllave.privada.servidor.ruta=privada.key\n"

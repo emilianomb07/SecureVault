@@ -19,6 +19,7 @@ public class FXMLMenuPrincipalController {
     @FXML
     private Button btnNuevaOrden;
     @FXML private Button btnConsultarOrdenes;
+    @FXML private Button btnBitacora;
     private SecureVaultCliente aplicacion;
 
     public void configurar(SecureVaultCliente aplicacion, Sesion sesion) {
@@ -33,6 +34,8 @@ public class FXMLMenuPrincipalController {
         btnNuevaOrden.setManaged(operador);
         btnConsultarOrdenes.setVisible(permiteLlaves);
         btnConsultarOrdenes.setManaged(permiteLlaves);
+        btnBitacora.setVisible("AUDITOR".equals(sesion.getRol()));
+        btnBitacora.setManaged("AUDITOR".equals(sesion.getRol()));
     }
 
     @FXML
@@ -57,6 +60,10 @@ public class FXMLMenuPrincipalController {
 
     @FXML private void consultarOrdenes() {
         if (aplicacion != null) { aplicacion.abrirConsulta(); }
+    }
+
+    @FXML private void consultarBitacora() {
+        if (aplicacion != null) { aplicacion.abrirBitacora(); }
     }
 
     public void mostrarEstado(String mensaje) {

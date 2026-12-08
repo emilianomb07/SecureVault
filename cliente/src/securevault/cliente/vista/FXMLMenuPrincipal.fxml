@@ -18,6 +18,8 @@
             prefHeight="38.0" disable="true" visible="false" managed="false" onAction="#nuevaOrden" />
     <Button fx:id="btnConsultarOrdenes" text="Consultar órdenes" prefWidth="180.0"
             prefHeight="38.0" visible="false" managed="false" onAction="#consultarOrdenes" />
+    <Button fx:id="btnBitacora" text="Bitácora" prefWidth="180.0"
+            prefHeight="38.0" visible="false" managed="false" onAction="#consultarBitacora" />
     <Button fx:id="btnCerrarSesion" text="Cerrar sesión" prefWidth="180.0"
             prefHeight="38.0" onAction="#cerrarSesion" />
     <Label fx:id="lbEstado" minHeight="48.0" maxWidth="360.0" alignment="CENTER" wrapText="true" />

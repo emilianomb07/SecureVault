@@ -1,3 +1,7 @@
 # SecureVault Servidor
 
-Responsable de la lógica de negocio y del acceso a MySQL. En este avance imprime un mensaje y termina, sin abrir conexiones.
+Atiende las solicitudes del proxy, valida sesiones y permisos, y ejecuta la
+autenticación, las operaciones de órdenes y la consulta de bitácora.
+Se conecta a MySQL mediante una cuenta restringida.
+
+Configuración: [protocolo](../docs/protocolo.md) y [autenticación](../docs/autenticacion.md).

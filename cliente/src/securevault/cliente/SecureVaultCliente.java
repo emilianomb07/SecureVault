@@ -26,6 +26,7 @@ import securevault.cliente.controlador.FXMLMenuPrincipalController;
 import securevault.cliente.controlador.FXMLRegistrarOrdenController;
 import securevault.cliente.controlador.FXMLConsultarOrdenesController;
 import securevault.cliente.controlador.FXMLDetalleOrdenController;
+import securevault.cliente.controlador.FXMLBitacoraController;
 import securevault.cliente.modelo.pojo.DocumentoAdjunto;
 import securevault.cliente.modelo.pojo.OrdenRegistro;
 import securevault.cliente.modelo.pojo.OrdenResumen;
@@ -36,6 +37,8 @@ import securevault.cliente.modelo.pojo.DocumentoDescargado;
 import securevault.cliente.utilidades.DocumentosTemporales;
 import securevault.cliente.modelo.servicio.ServicioOrdenes;
 import securevault.cliente.modelo.servicio.ErrorOrdenException;
+import securevault.cliente.modelo.servicio.ServicioBitacora;
+import securevault.cliente.modelo.servicio.ErrorBitacoraException;
 import securevault.cliente.modelo.pojo.Sesion;
 import securevault.cliente.modelo.servicio.ServicioSesion;
 import securevault.cliente.modelo.servicio.ErrorSesionException;
@@ -47,6 +50,7 @@ public class SecureVaultCliente extends Application {
 
     private final ServicioSesion servicio;
     private final ServicioOrdenes servicioOrdenes;
+    private final ServicioBitacora servicioBitacora;
     private final DocumentosTemporales temporales;
     private final ExecutorService tareas = Executors.newSingleThreadExecutor();
     private final PauseTransition expiracion = new PauseTransition();
@@ -57,6 +61,7 @@ public class SecureVaultCliente extends Application {
     private FXMLRegistrarOrdenController registro;
     private FXMLConsultarOrdenesController consulta;
     private FXMLDetalleOrdenController detalle;
+    private FXMLBitacoraController bitacora;
     private OrdenDetalle ordenAbierta;
     private Decision decisionResolucion;
     private boolean firmaSolicitanteInvalida;
@@ -76,9 +81,15 @@ public class SecureVaultCliente extends Application {
     }
 
     public SecureVaultCliente(ServicioSesion servicio, ServicioOrdenes servicioOrdenes, DocumentosTemporales temporales) {
+        this(servicio, servicioOrdenes, temporales, new ServicioBitacora());
+    }
+
+    public SecureVaultCliente(ServicioSesion servicio, ServicioOrdenes servicioOrdenes,
+            DocumentosTemporales temporales, ServicioBitacora servicioBitacora) {
         this.servicio = servicio;
         this.servicioOrdenes = servicioOrdenes;
         this.temporales = temporales;
+        this.servicioBitacora = servicioBitacora;
     }
 
     @Override
@@ -494,7 +505,44 @@ public class SecureVaultCliente extends Application {
             limpiarSesion(); volverAlInicio("La sesión expiró. Inicia sesión nuevamente."); return;
         }
         try { mostrarMenu(""); }
-        catch (IOException ex) { consulta.mostrarEstado("No se pudo abrir el menú."); }
+        catch (IOException ex) {
+            if (bitacora != null) { bitacora.mostrarEstado("No se pudo abrir el menú."); }
+            else if (consulta != null) { consulta.mostrarEstado("No se pudo abrir el menú."); }
+        }
+    }
+
+    private boolean puedeConsultarBitacora() {
+        return sesion != null && sesion.estaVigente() && "AUDITOR".equals(sesion.getRol());
+    }
+
+    public void abrirBitacora() {
+        if (!puedeConsultarBitacora() || bitacora != null) { return; }
+        try {
+            FXMLLoader cargador = new FXMLLoader(getClass().getResource("vista/FXMLBitacora.fxml"));
+            Parent vista = cargador.load();
+            versionVista++;
+            bitacora = cargador.getController();
+            bitacora.configurar(this);
+            mostrar(vista, "Bitácora de seguridad", 1040, 700, 600);
+            actualizarBitacora();
+        } catch (IOException ex) { menu.mostrarEstado("No se pudo abrir la bitácora de seguridad."); }
+    }
+
+    public void actualizarBitacora() {
+        if (!puedeConsultarBitacora() || bitacora == null) { return; }
+        FXMLBitacoraController actual = bitacora;
+        actual.establecerOcupado();
+        String token = sesion.getToken();
+        long version = versionVista;
+        ejecutar(() -> cerrada || version != versionVista ? null : servicioBitacora.consultar(token), actual::mostrarRegistros,
+                ex -> {
+                    if (ex instanceof ErrorBitacoraException) {
+                        if (((ErrorBitacoraException) ex).getEstado() == 401) {
+                            limpiarSesion(); volverAlInicio(ex.getMessage()); return;
+                        }
+                        actual.mostrarEstado(ex.getMessage());
+                    } else { actual.mostrarEstado(mensaje(ex)); }
+                }, registros -> { });
     }
 
     private void errorConsulta(Exception ex, Consumer<String> mostrarError) {
@@ -506,6 +554,7 @@ public class SecureVaultCliente extends Application {
     }
 
     private void limpiarConsultas() {
+        if (bitacora != null) { bitacora.limpiar(); bitacora = null; }
         limpiarResolucion();
         ordenAbierta = null;
         firmaSolicitanteInvalida = false;

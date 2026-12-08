@@ -3,7 +3,8 @@
 El cliente integra login, MFA, menu por rol, carga local de llaves y cierre con
 revocacion. El registro de ordenes del operador se describe en `registro-orden.md`.
 La consulta y apertura de respaldos se describen en `consulta-ordenes.md`.
-La resolucion se describe en `resolucion-orden.md`. La auditoria queda pendiente.
+La resolucion se describe en `resolucion-orden.md` y la consulta del auditor en
+`bitacora.md`. La validacion de integridad de la bitacora queda pendiente.
 
 ## Recorrido
 
