@@ -104,13 +104,13 @@ INSERT INTO roles (nombre_rol, descripcion) VALUES
   ('AUDITOR',     'Consulta la bitacora y ejecuta la auditoria de integridad');
 
 INSERT INTO usuarios (nombre, apellido_paterno, apellido_materno, username, password_hash, password_salt, correo, id_rol) VALUES
-  ('Lenin Jesus', 'Hernandez', 'Ramirez',  'operador01',    'CAMBIAR_HASH_PBKDF2', 'CAMBIAR_SALT', 'CAMBIAR_operador01@correo.com',    1),
-  ('Emiliano',    'Morales',   'Baizabal', 'autorizador01', 'CAMBIAR_HASH_PBKDF2', 'CAMBIAR_SALT', 'CAMBIAR_autorizador01@correo.com', 2),
-  ('Segundo',     'Autorizador', NULL,     'autorizador02', 'CAMBIAR_HASH_PBKDF2', 'CAMBIAR_SALT', 'CAMBIAR_autorizador02@correo.com', 2),
-  ('Oficial',     'Seguridad', 'Auditor',  'auditor01',     'CAMBIAR_HASH_PBKDF2', 'CAMBIAR_SALT', 'CAMBIAR_auditor01@correo.com',     3);
+  ('Lenin Jesus', 'Hernandez', 'Ramirez',  'operador01',    'd7639bbc634d3d1df3ac7ebf73373bf5699e7d71151665f450fc271ba42a415c', '7f516be81b029e3bfa36b3b3d9a191eb', 'leninjhernandezr@gmail.com',              1),
+  ('Emiliano',    'Morales',   'Baizabal', 'autorizador01', 'adef17fc60b5f0b2c93c76c766d264ba687dc8ae35b46595e5712f8e9bb66568', '3b27344d41fdb38afacf83100aa787b2', 'moralesbaiza1@gmail.com',                 2),
+  ('Segundo',     'Autorizador', NULL,     'autorizador02', '0743b3b54a48bdbdbd15dffcbe90d3602d950046396ad571dc4c0194d191f563', '4142ae55d40b6921d90c44293dc020cd', 'leninjhernandezr+autorizador2@gmail.com', 2),
+  ('Oficial',     'Seguridad', 'Auditor',  'auditor01',     '7f11010a0b177d31872ce3410edc2f00ca76a1159d8270fdf9ba87555ebf75db', '15c74f6b58b5c5bfba88714fddef1b69', 'leninjhernandezr+auditor@gmail.com',      3);
 
 DROP USER IF EXISTS 'sv_core_app'@'localhost';
-CREATE USER 'sv_core_app'@'localhost' IDENTIFIED BY 'CAMBIAR_PASSWORD_BD';
+CREATE USER 'sv_core_app'@'localhost' IDENTIFIED BY 'SvCore_2026#MenorPriv';
 
 GRANT SELECT                 ON securevault_db.roles                TO 'sv_core_app'@'localhost';
 GRANT SELECT                 ON securevault_db.usuarios             TO 'sv_core_app'@'localhost';

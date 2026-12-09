@@ -15,5 +15,6 @@ consulta y resolución de órdenes, consulta de bitácora y auditoría de integr
 con resultados por registro.
 
 Preparación y funcionamiento: [arquitectura y diagramas](docs/arquitectura.md),
-[protocolo](docs/protocolo.md), [autenticación](docs/autenticacion.md) y
-[bitácora](docs/bitacora.md).
+[protocolo](docs/protocolo.md), [autenticación](docs/autenticacion.md),
+[bitácora](docs/bitacora.md), [matriz de vulnerabilidades](docs/matriz-vulnerabilidades.md)
+y [protocolo de pruebas](docs/protocolo-pruebas.md).
