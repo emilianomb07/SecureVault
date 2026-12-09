@@ -6,6 +6,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
+import java.time.LocalTime;
 import java.util.Arrays;
 import securevault.servidor.configuracion.Configuracion;
 import securevault.servidor.operaciones.Despachador;
@@ -50,13 +51,22 @@ public final class ManejadorConexion implements Runnable {
                             throw new IOException("Respuesta demasiado grande.");
                         }
                         Trama.escribir(new DataOutputStream(conexion.getOutputStream()), cifrado);
+                        registrar(conexion, mensaje.getOperacion() + " -> "
+                                + resultado.getEstado() + " (" + cifrado.length + " bytes)");
                     } finally {
                         Arrays.fill(respuesta, (byte) 0);
                     }
                 }
             }
         } catch (IOException | GeneralSecurityException | SecurityException ex) {
-            System.err.println("[SERVIDOR] Conexion rechazada o interrumpida.");
+            System.err.println("[SERVIDOR] " + LocalTime.now().withNano(0) + " "
+                    + socket.getInetAddress().getHostAddress()
+                    + " - Conexion rechazada o interrumpida.");
         }
+    }
+
+    private static void registrar(Socket conexion, String detalle) {
+        System.out.println("[SERVIDOR] " + LocalTime.now().withNano(0) + " "
+                + conexion.getInetAddress().getHostAddress() + " - " + detalle);
     }
 }
